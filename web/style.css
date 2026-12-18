@@ -188,6 +188,26 @@ body.has-tray .stage { padding-bottom: 196px; }
   gap: 10px; background: rgba(0,0,0,.6); text-align: center; padding: 20px;
 }
 
+/* ------------------------------------------------- pop out (always on top) */
+
+.popped-note { display: none; }
+body.popped .popped-note {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; text-align: center; padding: 20px;
+}
+body.popped .hint { display: none; }
+.topbar button.on { color: var(--on-accent); background: var(--accent-2); border-color: var(--accent-2); }
+body.pip .stage { padding: 8px 8px 72px; }
+body.pip .frame { border-radius: 10px; box-shadow: none; }
+body.pip .frame .caption { font-size: 14px; padding: 18px 12px 10px; }
+body.pip .dock { bottom: 8px; width: calc(100vw - 16px); padding: 4px; }
+body.pip .mic { width: 44px; height: 44px; }
+body.pip .dock input { padding: 8px 4px; min-width: 0; }
+body.pip .tray { bottom: 66px; }
+body.pip .tray .item { height: 56px; min-width: 56px; }
+body.pip.has-tray .stage { padding-bottom: 136px; }
+@media (max-width: 460px) { body.pip .dock .tool { display: none; } }
+
 /* --------------------------------------------------------------- admin page */
 
 body.admin { display: flex; min-height: 100vh; }

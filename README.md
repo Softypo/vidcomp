@@ -94,6 +94,11 @@ browser at `http://localhost:8900`.
   recording, and click again to send. You can also type.
 - **Interrupt:** press Esc, or just start talking.
 - **Video on or off:** the camera button in the top bar switches to voice only, which is faster.
+- **Always on top:** the pop-out button in the top bar moves the avatar, the captions and the mic/text box into
+  a small floating window that stays above your other windows while you work. Resize and place it as you like
+  (the size is remembered). Close it to bring everything back into the page. Hold Space to talk and Esc work in
+  it too, and so does pasting a picture. Keep the vidcomp tab open in the background (it can be minimized). It
+  needs Edge or Chrome on the PC running vidcomp.
 - **Show it things:** the buttons next to the text box share pictures and text files, your screen, or your
   webcam. You can also drag files onto the page or paste a picture with Ctrl+V. While the screen or webcam is on,
   every message you send (spoken or typed) includes a fresh picture from it. A picked, dropped or pasted file goes

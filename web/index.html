@@ -13,13 +13,14 @@
     <span class="brand">vidcomp</span>
     <select id="character" title="Character"></select>
     <span class="grow"></span>
+    <button class="icon" id="pipBtn" title="Pop out: keep the avatar on top of other windows"></button>
     <button class="icon" id="videoBtn" title="Video on/off (audio only is faster)"></button>
     <button class="icon" id="muteBtn" title="Mute"></button>
     <button class="icon" id="chatBtn" title="Conversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
     <a href="/admin"><button class="icon" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></a>
   </div>
 
-  <div class="stage">
+  <div class="stage" id="stage">
     <div class="frame" id="frame">
       <img id="still" alt="">
       <video id="idle" muted loop playsinline></video>
@@ -31,8 +32,14 @@
     </div>
   </div>
 
+  <div class="popped-note" id="poppedNote">
+    <strong>The avatar is in the floating window</strong>
+    <span class="muted small">It stays on top of your other windows. Close it, or click below, to bring it back here.</span>
+    <button id="popBack">Bring it back here</button>
+  </div>
+
   <div class="tray hidden" id="tray"></div>
-  <div class="dock">
+  <div class="dock" id="dock">
     <button class="mic" id="mic" title="Hold to talk (or hold Space)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>
     </button>

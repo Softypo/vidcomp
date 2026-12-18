@@ -1,11 +1,15 @@
 // vidcomp talk page
 "use strict";
 
-const $ = (id) => document.getElementById(id);
+// the floating always-on-top window, while the avatar is popped out (see "pop out" below)
+const pip = { win: null, markers: [] };
+// elements may live in the floating window: look there too
+const $ = (id) => document.getElementById(id) || pip.win?.document.getElementById(id);
 const ICONS = {
   vol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>',
   mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m23 9-6 6M17 9l6 6"/></svg>',
   video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8z"/></svg>',
+  pip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></svg>',
   novideo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 16v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5 0h3a2 2 0 0 1 2 2v3.3l1 1L22 7v10M2 2l20 20"/></svg>',
 };
 
@@ -20,7 +24,7 @@ function toast(msg, bad) {
   const t = document.createElement("div");
   t.className = "toast" + (bad ? " bad" : "");
   t.textContent = msg;
-  document.body.appendChild(t);
+  (pip.win?.document.body || document.body).appendChild(t);
   setTimeout(() => t.remove(), bad ? 6000 : 3000);
 }
 
@@ -357,12 +361,19 @@ function setupMic() {
     else micStop();
   });
   b.addEventListener("pointerleave", () => { if (mic.rec && !mic.toggle && Date.now() - mic.start >= 350) micStop(); });
-  document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space" || e.repeat || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+  bindKeys(document);
+}
+
+// Space (hold to talk) and Esc (interrupt), in the page or the floating window
+function bindKeys(doc) {
+  const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(doc.activeElement?.tagName);
+  doc.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return interrupt();
+    if (e.code !== "Space" || e.repeat || typing()) return;
     e.preventDefault(); micStart();
   });
-  document.addEventListener("keyup", (e) => {
-    if (e.code !== "Space" || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+  doc.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || typing()) return;
     e.preventDefault(); micStop();
   });
 }
@@ -415,6 +426,7 @@ function renderTray() {
   const any = tray.children.length > 0;
   tray.classList.toggle("hidden", !any);
   document.body.classList.toggle("has-tray", any);
+  pip.win?.document.body.classList.toggle("has-tray", any);
   $("screenBtn").classList.toggle("on", !!share.live.screen);
   $("cameraBtn").classList.toggle("on", !!share.live.camera);
 }
@@ -517,7 +529,11 @@ function setupShare() {
     e.preventDefault(); depth = 0; $("dropzone").classList.add("hidden");
     addFiles([...e.dataTransfer.files]);
   });
-  document.addEventListener("paste", (e) => {
+  bindPaste(document);
+}
+
+function bindPaste(doc) {
+  doc.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
@@ -542,7 +558,7 @@ function quietDue() {
   const max = Math.max(1, Number(c.proactive_max) || 2);
   if (quiet.streak >= max) return 0;
   if (state.turn || player.playing || mic.rec) return 0;
-  if (document.visibilityState !== "visible") return 0;
+  if (document.visibilityState !== "visible" && !pip.win) return 0;   // the floating window counts as visible
   if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return 0;
   if ($("text").value.trim()) return 0;
   if (state.video && !state.avatarReady) return 0;
@@ -550,13 +566,91 @@ function quietDue() {
   return idle >= secs ? idle : 0;
 }
 
+function bindQuiet(doc) {
+  for (const ev of ["keydown", "pointerdown", "input"]) doc.addEventListener(ev, () => quiet.reset(), true);
+}
+
 function setupQuiet() {
-  for (const ev of ["keydown", "pointerdown", "input"]) document.addEventListener(ev, () => quiet.reset(), true);
+  bindQuiet(document);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") quiet.reset(); });
   setInterval(() => {
     const idle = quietDue();
     if (idle) sendTurn({ proactive: idle });
   }, 1000);
+}
+
+// ----------------------------------------------------------------- pop out
+// Edge and Chrome can open a small window that stays on top of other apps
+// (Document Picture-in-Picture). The avatar, the captions and the mic/text box
+// move into it, and back into the page when it closes. Only on this computer
+// (localhost) or https; elsewhere the button is hidden.
+
+const PIP_MOVE = ["stage", "tray", "dock"];
+
+function setupPip() {
+  const b = $("pipBtn");
+  b.innerHTML = ICONS.pip;
+  if (!("documentPictureInPicture" in window)) { b.classList.add("hidden"); return; }
+  b.onclick = () => (pip.win ? pip.win.close() : popOut());
+  $("popBack").onclick = () => pip.win?.close();
+}
+
+function playingVideos(root) {
+  return [...root.querySelectorAll("video")].filter((v) => !v.paused);
+}
+
+function moveAll(nodes, dest, before = null) {
+  // moving a playing <video> to another document can pause it: resume those
+  const playing = nodes.flatMap(playingVideos);
+  for (const n of nodes) dest.insertBefore(n, before);
+  for (const v of playing) v.play().catch(() => {});
+  $("idle").play().catch(() => {});
+}
+
+async function popOut() {
+  let size = {};
+  try { size = JSON.parse(localStorage.getItem("vc_pip") || "{}"); } catch (e) { /* ignore */ }
+  let win;
+  try {
+    win = await documentPictureInPicture.requestWindow({ width: size.w || 380, height: size.h || 470 });
+  } catch (e) { toast("Could not open the floating window: " + e.message, true); return; }
+  const doc = win.document;
+  doc.title = `vidcomp \u00b7 ${state.character?.name || ""}`;
+  const css = doc.createElement("link");
+  css.rel = "stylesheet"; css.href = new URL("/static/style.css", location.href).href;
+  await new Promise((res) => { css.onload = css.onerror = res; doc.head.append(css); });
+  doc.body.className = "talk pip" + (document.body.classList.contains("has-tray") ? " has-tray" : "");
+
+  // same theme as the page, now and whenever it changes
+  const syncTheme = () => {
+    for (const a of ["data-theme", "style"]) {
+      const v = document.documentElement.getAttribute(a);
+      if (v == null) doc.documentElement.removeAttribute(a); else doc.documentElement.setAttribute(a, v);
+    }
+  };
+  syncTheme();
+  const themeObs = new MutationObserver(syncTheme);
+  themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
+
+  // leave a marker where each part was, and move the parts
+  const nodes = PIP_MOVE.map((id) => $(id));
+  pip.markers = nodes.map((n) => { const m = document.createComment("pip:" + n.id); n.before(m); return m; });
+  pip.win = win;
+  moveAll(nodes, doc.body);
+  bindKeys(doc); bindQuiet(doc); bindPaste(doc);
+  document.body.classList.add("popped");
+  $("pipBtn").classList.add("on");
+  $("pipBtn").title = "Bring the avatar back into this page";
+
+  win.addEventListener("pagehide", () => {
+    try { localStorage.setItem("vc_pip", JSON.stringify({ w: win.innerWidth, h: win.innerHeight })); } catch (e) { /* ignore */ }
+    themeObs.disconnect();
+    nodes.forEach((n, i) => { moveAll([n], pip.markers[i].parentNode, pip.markers[i]); pip.markers[i].remove(); });
+    pip.win = null; pip.markers = [];
+    document.body.classList.remove("popped");
+    $("pipBtn").classList.remove("on");
+    $("pipBtn").title = "Pop out: keep the avatar on top of other windows";
+  }, { once: true });
 }
 
 // ------------------------------------------------------------------ setup
@@ -633,11 +727,11 @@ async function init() {
     sendTurn({ text: t });
   };
   $("send").onclick = send;
-  $("text").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); if (e.key === "Escape") interrupt(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") interrupt(); });
+  $("text").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
   setupMic();
   setupShare();
   setupQuiet();
+  setupPip();
   pollStatus();
 }
 
