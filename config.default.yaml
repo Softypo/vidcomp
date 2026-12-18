@@ -7,6 +7,10 @@ server:
   port: 8900
   open_browser: true
 
+ui:
+  theme: dark            # dark | light | midnight | forest | rose | sand | system (follows Windows' light/dark mode)
+  accent: ""             # a color like "#e0558a" for buttons and highlights; empty = the theme's own
+
 auth:
   username: admin
   password: ""           # set by the installer; required for other devices

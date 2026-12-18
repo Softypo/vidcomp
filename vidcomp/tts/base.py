@@ -40,6 +40,9 @@ class TTSEngine:
     signup_url = ""
     voice_key = "voice"        # which config key holds the voice
     supports_speed = True
+    # True: synthesize() takes pitch= (semitones) and the service shifts it.
+    # False: the registry shifts the finished audio instead.
+    native_pitch = False
     fields: list[Field] = []
 
     def available(self, cfg: dict) -> tuple[bool, str]:

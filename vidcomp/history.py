@@ -60,6 +60,8 @@ def messages(cid: str, turns: int, keep_media: int = 2) -> list:
             if imgs:
                 m["images"] = imgs
             out.append(m)
+        elif t.get("proactive"):        # the character spoke up on its own; keep user/assistant alternating
+            out.append({"role": "user", "content": "[I was quiet for a while, so you spoke up on your own.]"})
         elif t.get("user") or shared:
             note = ""
             if shared:

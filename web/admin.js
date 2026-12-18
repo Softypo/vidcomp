@@ -113,6 +113,13 @@ async function voicePicker(engine, obj, key) {
   return wrap;
 }
 
+const fmtPitch = (v) => (v > 0 ? "+" : v < 0 ? "\u2212" : "") + Math.abs(v).toFixed(1).replace(/\.0$/, "") + " semitones";
+const fmtSecs = (s) => (s < 60 ? `${s} s` : `${Math.round(s / 60)} min`);
+// a value set outside these choices (e.g. in characters.json) stays selectable
+const withCurrent = (opts, v, fmt) => (opts.some(([o]) => String(o) === String(v)) ? opts : [...opts, [v, `After ${fmt(v)}`]]);
+const PROACTIVE_DELAYS = [[0, "Never (only answers)"], [20, "After 20 seconds"], [45, "After 45 seconds"], [60, "After 1 minute"],
+  [120, "After 2 minutes"], [300, "After 5 minutes"], [600, "After 10 minutes"], [1800, "After 30 minutes"]];
+
 // -------------------------------------------------------------------- tabs
 
 const TABS = {
@@ -213,7 +220,8 @@ const TABS = {
       const eng = ENGINES.find((e) => e.name === c.tts_engine);
       list.append(h("div", { class: "card row" },
         av ? h("img", { src: av.image_url, style: "width:56px;height:56px;border-radius:8px;object-fit:cover" }) : null,
-        h("div", { class: "grow" }, h("h3", {}, c.name), h("div", { class: "muted small" }, `${eng ? eng.label : c.tts_engine} \u00b7 ${c.voice || "default voice"} \u00b7 ${c.llm || "default model"}`)),
+        h("div", { class: "grow" }, h("h3", {}, c.name), h("div", { class: "muted small" }, [eng ? eng.label : c.tts_engine, c.voice || "default voice",
+          c.pitch ? fmtPitch(c.pitch) : null, c.llm || "default model", c.proactive_seconds > 0 ? `speaks up after ${fmtSecs(c.proactive_seconds)}` : null].filter(Boolean).join(" \u00b7 "))),
         h("button", { onclick: () => edit(c) }, "Edit")));
     }
 
@@ -230,6 +238,11 @@ const TABS = {
         return img;
       }));
       const testText = { t: "Hi! I'm " + c.name + ". It's nice to meet you." };
+      c.proactive_seconds = Number(c.proactive_seconds) || 0;
+      if (c.proactive_max == null) c.proactive_max = 2;
+      const maxRow = field("Times in a row", select(c, "proactive_max", [[1, "Once, then wait for you"], [2, "Twice (default)"], [3, "3 times"], [5, "5 times"], [99, "Keep going"]], (v) => { c.proactive_max = Number(v); }),
+        "How often it speaks up again while you stay silent. Anything you say, type or click starts over.");
+      maxRow.classList.toggle("hidden", !(c.proactive_seconds > 0));
       main.replaceChildren(
         h("h1", {}, c.id ? `Edit ${c.name}` : "New character"),
         h("div", { class: "card" },
@@ -240,6 +253,13 @@ const TABS = {
             field("Voice engine", select(c, "tts_engine", ENGINES.map((e) => [e.name, e.label + (e.available ? "" : " (needs setup)")]), () => { c.voice = ""; drawVoice(); })),
             voiceSlot,
             field("Speaking speed", range(c, "speed", 0.7, 1.4, 0.05, (v) => v.toFixed(2) + "x", 1.0, "default"), "Leave untouched to use the global speed."),
+            field("Pitch", range(c, "pitch", -6, 6, 0.5, fmtPitch, 0, "natural"),
+              "Higher or lower than the voice's natural pitch, in semitones. Edge, Azure and MiniMax change it themselves; " +
+              "for the other engines the finished audio is shifted (keeps the timing, so lip sync is unaffected)."),
+            field("Speak up when you are quiet", select(c, "proactive_seconds", withCurrent(PROACTIVE_DELAYS, c.proactive_seconds, fmtSecs), (v) => { c.proactive_seconds = Number(v); maxRow.classList.toggle("hidden", !(c.proactive_seconds > 0)); }),
+              "The character starts talking on its own after this long without a word, key press or click from you " +
+              "(only while the talk page is open and visible). With your screen or webcam shared, it can comment on what it sees."),
+            maxRow,
             h("div", { class: "field full" }, h("label", {}, "Personality and instructions"),
               h("textarea", { rows: 10, value: c.personality || "", oninput: (e) => { c.personality = e.target.value; } }),
               h("div", { class: "help" }, "{name} is replaced by the character's name. Keep the rule about no markdown/emojis: everything is spoken aloud."))),
@@ -248,7 +268,7 @@ const TABS = {
             h("button", { onclick: () => TABS.characters() }, "Cancel"),
             h("span", { class: "grow" }),
             h("input", { type: "text", value: testText.t, style: "max-width:300px", oninput: (e) => { testText.t = e.target.value; } }),
-            h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/tts/test", { json: { engine: c.tts_engine, voice: c.voice, text: testText.t, speed: c.speed } }); play(r.url); }) }, "Test voice"),
+            h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/tts/test", { json: { engine: c.tts_engine, voice: c.voice, text: testText.t, speed: c.speed, pitch: c.pitch } }); play(r.url); }) }, "Test voice"),
             c.id ? h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${c.name}?`)) { await api(`/api/characters/${c.id}`, { method: "DELETE" }); TABS.characters(); } } }, "Delete") : null)));
       drawVoice();
     }
@@ -527,6 +547,46 @@ const TABS = {
   },
 
   // ---------------------------------------------------------------------
+  async appearance() {
+    const U = S.ui = S.ui || {};
+    U.theme = U.theme || "dark";
+    U.accent = U.accent || "";
+    const THEMES = [
+      ["dark", "Dark", "The default"], ["light", "Light", "Bright and clean"], ["midnight", "Midnight", "Navy and violet"],
+      ["forest", "Forest", "Deep green"], ["rose", "Rose", "Plum and pink"], ["sand", "Sand", "Warm and light"],
+      ["system", "Match Windows", "Light or dark, as Windows is set"],
+    ];
+    const save = async (msg) => {
+      window.vcTheme.apply(U, true);
+      try { await saveSettings(msg); } catch (e) { toast(e.message, true); }
+    };
+    const cards = h("div", { class: "themes" });
+    const drawCards = () => cards.replaceChildren(...THEMES.map(([id, name, sub]) => h("button", {
+      class: "theme-card" + (id === "system" ? " system" : "") + (U.theme === id ? " on" : ""),
+      "data-theme": id === "system" ? null : id,
+      onclick: () => { U.theme = id; drawCards(); save(`Theme: ${name}`); },
+    }, h("div", { class: "sw" }, h("span", { style: "background:var(--panel)" }), h("span", { style: "background:var(--panel-2)" }), h("span", { style: "background:var(--accent-2)" })),
+    h("div", { class: "name" }, name), h("div", { class: "sub" }, sub))));
+    drawCards();
+
+    const picker = h("input", { type: "color", value: U.accent || getComputedStyle(document.documentElement).getPropertyValue("--accent-2").trim() || "#5b7dff",
+      oninput: (e) => { U.accent = e.target.value; window.vcTheme.apply(U); },
+      onchange: () => save("Accent color saved") });
+    const swatches = ["#5b7dff", "#8b5cf6", "#d9497f", "#e5484d", "#f08c00", "#2a9d66", "#0ea5a4", "#3b82f6"];
+    main.replaceChildren(
+      h("h1", {}, "Appearance"),
+      h("p", { class: "lead" }, "Colors of the talk page and these settings, on every device that opens vidcomp."),
+      h("div", { class: "card" }, h("h3", {}, "Theme"), h("p", { class: "muted small", style: "margin:2px 0 12px" }, "Changes apply right away."), cards),
+      h("div", { class: "card" }, h("h3", {}, "Accent color"),
+        h("p", { class: "muted small", style: "margin:2px 0 12px" }, "Buttons, your messages and the microphone. Leave it on the theme's color, or pick your own."),
+        h("div", { class: "row wrap" }, picker,
+          swatches.map((c) => h("button", { class: "icon", title: c, style: `background:${c};border-color:${c};width:34px;height:34px;padding:0`,
+            onclick: () => { U.accent = c; picker.value = c; save("Accent color saved"); } })),
+          h("span", { class: "grow" }),
+          h("button", { onclick: () => { U.accent = ""; save("Using the theme's accent color"); setTimeout(() => { picker.value = getComputedStyle(document.documentElement).getPropertyValue("--accent-2").trim(); }, 0); } }, "Use the theme's color"))));
+  },
+
+  // ---------------------------------------------------------------------
   async security() {
     const A = S.auth, V = S.server;
     const pw = { p: "" };
@@ -556,7 +616,7 @@ async function route() {
   const tab = (location.hash || "#status").slice(1);
   document.querySelectorAll("a.tab").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + tab));
   try {
-    if (!S) S = await api("/api/settings");
+    if (!S) { S = await api("/api/settings"); window.vcTheme.apply(S.ui, true); }
     if (!ENGINES.length) ENGINES = await api("/api/tts/engines");
     await (TABS[tab] || TABS.status)();
   } catch (e) {

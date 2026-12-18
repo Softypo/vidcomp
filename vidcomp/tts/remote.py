@@ -20,6 +20,12 @@ def _pct(speed: float) -> str:
     return f"{(float(speed) - 1.0) * 100:+.0f}%"
 
 
+# Edge only takes pitch offsets in Hz, so semitones are converted around the
+# typical speaking pitch of the voice's gender (close, not exact).
+_EDGE_BASE_HZ = {"Female": 205.0, "Male": 115.0}
+_edge_genders: dict = {}
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -27,18 +33,22 @@ class EdgeTTS(TTSEngine):
     name = "edge_tts"
     label = "Microsoft Edge (free)"
     description = "Free neural voices from Microsoft Edge's read-aloud service. No key, no GPU. Needs internet."
+    native_pitch = True
     fields = [
         Field("voice", "Voice", "voice"),
         Field("pitch", "Pitch (Hz)", "int", "Raise or lower the voice, e.g. -20 to 20.", min=-50, max=50, step=1),
     ]
 
-    def synthesize(self, text, out_path, cfg, voice="", speed=1.0):
+    def synthesize(self, text, out_path, cfg, voice="", speed=1.0, pitch=0.0):
         import edge_tts
         voice = voice or cfg.get("voice") or "en-US-AvaMultilingualNeural"
-        pitch = int(cfg.get("pitch") or 0)
+        hz = int(cfg.get("pitch") or 0)
+        if abs(float(pitch)) >= 0.05:
+            base = _EDGE_BASE_HZ.get(self._gender(voice), 160.0)
+            hz += round(base * (2 ** (float(pitch) / 12) - 1))
 
         async def run():
-            com = edge_tts.Communicate(text, voice, rate=_pct(speed), pitch=f"{pitch:+d}Hz")
+            com = edge_tts.Communicate(text, voice, rate=_pct(speed), pitch=f"{hz:+d}Hz")
             buf = bytearray()
             async for chunk in com.stream():
                 if chunk["type"] == "audio":
@@ -49,6 +59,15 @@ class EdgeTTS(TTSEngine):
         if not data:
             raise TTSError(f"edge_tts: no audio returned for voice '{voice}'")
         return audio.decode_to_wav(data, out_path)
+
+    def _gender(self, voice):
+        if not _edge_genders:
+            try:
+                import edge_tts
+                _edge_genders.update({v["ShortName"]: v.get("Gender", "") for v in asyncio.run(edge_tts.list_voices())})
+            except Exception:
+                _edge_genders["_failed"] = ""     # do not ask again; use the middle pitch
+        return _edge_genders.get(voice, "")
 
     def voices(self, cfg):
         import edge_tts
@@ -65,6 +84,7 @@ class AzureTTS(TTSEngine):
     label = "Azure AI Speech"
     description = "Microsoft Azure neural voices (500+ voices, 140+ languages, speaking styles). Needs a Speech resource key."
     signup_url = "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"
+    native_pitch = True
     fields = [
         Field("api_key", "Speech key", "secret", "Key 1 or Key 2 of your Speech resource."),
         Field("region", "Region", "str", "Region of the Speech resource, e.g. eastus, westeurope."),
@@ -87,14 +107,16 @@ class AzureTTS(TTSEngine):
         return (cfg.get("endpoint") or "").strip() or \
             f"https://{cfg.get('region', 'eastus').strip()}.tts.speech.microsoft.com/cognitiveservices/v1"
 
-    def synthesize(self, text, out_path, cfg, voice="", speed=1.0):
+    def synthesize(self, text, out_path, cfg, voice="", speed=1.0, pitch=0.0):
         ok, why = self.available(cfg)
         if not ok:
             raise TTSError(f"azure_tts: {why}")
         voice = voice or cfg.get("voice") or "en-US-AvaMultilingualNeural"
         lang = "-".join(voice.split("-")[:2]) or "en-US"
-        pitch = int(cfg.get("pitch") or 0)
-        inner = f'<prosody rate="{_pct(speed)}" pitch="{pitch:+d}%">{escape(text)}</prosody>'
+        # the engine-wide pitch (%) combined with the character's (semitones)
+        pct = max(-50, min(50, int(cfg.get("pitch") or 0)))
+        pct = round(((1 + pct / 100) * 2 ** (float(pitch) / 12) - 1) * 100)
+        inner = f'<prosody rate="{_pct(speed)}" pitch="{pct:+d}%">{escape(text)}</prosody>'
         style = (cfg.get("style") or "").strip()
         if style:
             inner = f'<mstts:express-as style="{escape(style)}">{inner}</mstts:express-as>'
@@ -329,6 +351,7 @@ class MiniMaxTTS(TTSEngine):
     description = "MiniMax speech models (strong in Chinese and English). Use api.minimaxi.chat for mainland China accounts."
     signup_url = "https://www.minimax.io/platform"
     voice_key = "voice_id"
+    native_pitch = True
     fields = [
         Field("api_key", "API key", "secret"),
         Field("group_id", "Group ID", "str"),
@@ -340,12 +363,13 @@ class MiniMaxTTS(TTSEngine):
     def available(self, cfg):
         return (True, "") if cfg.get("api_key") else (False, "Add your MiniMax API key")
 
-    def synthesize(self, text, out_path, cfg, voice="", speed=1.0):
+    def synthesize(self, text, out_path, cfg, voice="", speed=1.0, pitch=0.0):
         url = (cfg.get("base_url") or "https://api.minimax.io").rstrip("/") + "/v1/t2a_v2"
         params = {"GroupId": cfg["group_id"]} if cfg.get("group_id") else None
         body = {"model": cfg.get("model") or "speech-02-turbo", "text": text, "stream": False,
                 "voice_setting": {"voice_id": voice or cfg.get("voice_id") or "female-shaonv",
-                                  "speed": float(speed), "vol": 1.0, "pitch": 0},
+                                  "speed": float(speed), "vol": 1.0,
+                                  "pitch": max(-12, min(12, round(float(pitch))))},
                 "audio_setting": {"sample_rate": 32000, "bitrate": 128000, "format": "mp3", "channel": 1}}
         r = httpx.post(url, params=params, json=body, timeout=TIMEOUT,
                        headers={"Authorization": f"Bearer {cfg['api_key'].strip()}"})

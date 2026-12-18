@@ -21,11 +21,26 @@ from .log import log
 TURNS: dict[str, "Turn"] = {}
 VISION_NOTE = ("\n- The user can show you their screen, their webcam or pictures. When they do, react to what you "
                "actually see in the image, briefly and naturally; do not describe it in detail unless asked.")
+# The user message of a turn the character starts on its own (the user has been
+# silent). Chat templates need a user message between two replies, so the
+# model gets this stage direction instead of words from the user.
+PROACTIVE_NOTE = ("[No new message: I have been quiet for {idle}. Speak up on your own, the way a friend would: "
+                  "follow up on something from earlier, ask me something, or share a passing thought{see}. "
+                  "One or two short sentences. Do not mention this note.]")
+PROACTIVE_AGAIN = (" You already spoke up {n} and I have not answered; do not repeat yourself. Say something different, "
+                   "or gently check whether I am still there.")
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
 class Cancelled(Exception):
     pass
+
+
+def _idle_words(seconds: int) -> str:
+    if seconds < 90:
+        return f"{max(1, seconds)} seconds"
+    m = round(seconds / 60)
+    return "a minute" if m == 1 else f"{m} minutes"
 
 
 class Turn:
@@ -45,6 +60,8 @@ class Turn:
         self.assistant_text = ""
         self.clips: list[dict] = []
         self.created = time.time()
+        self.proactive = 0           # > 0: the character speaks up after this many silent seconds
+        self.proactive_count = 1     # how many times in a row, the user still silent
 
     def url(self, name: str) -> str:
         return f"/data/turns/{self.id}/{name}"
@@ -61,10 +78,16 @@ class Turn:
 
 
 def start(character_id: str, text: str = "", audio_path: str = "", video: bool = True,
-          images: list[dict] | None = None, docs: list[dict] | None = None) -> Turn:
+          images: list[dict] | None = None, docs: list[dict] | None = None,
+          proactive: int = 0, proactive_count: int = 1) -> Turn:
     """images: [{"data": jpeg bytes, "kind": screen|camera|file, "name"}] (already
-    normalized by vision.normalize_image); docs: [{"name", "text"}]."""
+    normalized by vision.normalize_image); docs: [{"name", "text"}].
+    proactive: the user has been silent this many seconds and the character
+    speaks up on its own (text and audio are ignored)."""
     t = Turn(character_id, video)
+    if proactive > 0:
+        t.proactive, t.proactive_count = int(proactive), max(1, int(proactive_count))
+        text, audio_path = "", ""
     for i, im in enumerate(images or []):
         name = f"img_{i}.jpg"
         with open(os.path.join(t.dir, name), "wb") as f:
@@ -87,8 +110,9 @@ def _run(t: Turn, text: str, audio_path: str):
                 t.emit("error", message="I didn't catch that. Try again?")
                 return
         t.user_text = (text or "").strip()
-        t.emit("user", text=t.user_text, images=[t.url(i["file"]) for i in t.images],
-               docs=[d["name"] for d in t.docs])
+        if not t.proactive:
+            t.emit("user", text=t.user_text, images=[t.url(i["file"]) for i in t.images],
+                   docs=[d["name"] for d in t.docs])
         _respond(t)
     except Cancelled:
         t.emit("cancelled")
@@ -101,13 +125,16 @@ def _run(t: Turn, text: str, audio_path: str):
                 os.remove(audio_path)
             except OSError:
                 pass
-        if (t.user_text or t.images or t.docs) and t.assistant_text:
+        if (t.user_text or t.images or t.docs or t.proactive) and t.assistant_text:
             entry = {"id": t.id, "t": int(t.created), "user": t.user_text, "assistant": t.assistant_text.strip(),
                      "clips": t.clips}
+            if t.proactive:
+                entry["proactive"] = True
+                entry["llm_user"] = _user_content(t)
             if t.images or t.docs:
                 entry["images"] = [{"url": t.url(i["file"]), "kind": i["kind"], "name": i["name"]} for i in t.images]
                 entry["docs"] = [d["name"] for d in t.docs]
-                entry["llm_user"] = vision.build_user_content(t.user_text, t.images, t.docs)
+                entry["llm_user"] = _user_content(t)
             history.append(t.character["id"], entry)
         with t.cv:
             t.done = True
@@ -120,6 +147,7 @@ def _respond(t: Turn):
     engine = c.get("tts_engine") or "edge_tts"
     voice = c.get("voice") or ""
     speed = c.get("speed")
+    pitch = c.get("pitch")
     max_chars = int(config.section("tts", "max_chunk_chars", default=240) or 240)
     want_video = t.video
 
@@ -150,7 +178,7 @@ def _respond(t: Turn):
                     continue
                 wav = os.path.join(t.dir, f"a_{idx}.wav")
                 try:
-                    _, dur = tts_mod.synthesize(spoken, engine, voice=voice, speed=speed, out_path=wav)
+                    _, dur = tts_mod.synthesize(spoken, engine, voice=voice, speed=speed, out_path=wav, pitch=pitch)
                 except Exception as e:
                     log.error(f"TTS failed: {e}")
                     t.emit("tts_error", i=idx, text=spoken, message=str(e))
@@ -234,7 +262,7 @@ def _respond(t: Turn):
     msgs = [{"role": "system", "content": system}]
     msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16),
                              keep_media=int(config.section("vision", "history_turns", default=2) or 0))
-    user = {"role": "user", "content": vision.build_user_content(t.user_text, t.images, t.docs)}
+    user = {"role": "user", "content": _user_content(t)}
     if t.images:
         user["images"] = [os.path.join(t.dir, i["file"]) for i in t.images]
     msgs.append(user)
@@ -251,3 +279,21 @@ def _respond(t: Turn):
     for w in workers:
         w.join()
     t.check()
+
+
+def _user_content(t: Turn) -> str:
+    if not t.proactive:
+        return vision.build_user_content(t.user_text, t.images, t.docs)
+    kinds = {i["kind"] for i in t.images}
+    see = ""
+    if kinds:
+        what = " and ".join(w for k, w in (("screen", "my screen"), ("camera", "me on the webcam")) if k in kinds)
+        see = f", or react to what you see of {what or 'what I shared'}"
+    note = PROACTIVE_NOTE.format(idle=_idle_words(t.proactive), see=see)
+    if t.proactive_count > 1:
+        times = "once" if t.proactive_count == 2 else f"{t.proactive_count - 1} times"
+        note = note[:-1] + PROACTIVE_AGAIN.format(n=times) + "]"
+    if not t.images:
+        return note
+    # the pictures' preamble, then the note in place of the user's words
+    return vision.build_user_content(note, t.images, [])

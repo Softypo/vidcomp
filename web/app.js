@@ -110,6 +110,7 @@ const player = {
   },
 
   idle() {
+    quiet.reset();      // the silence before the character speaks up starts when it stops talking
     for (const el of this.els) el.classList.remove("on");
     setTimeout(() => { if (!this.playing) $("caption").textContent = ""; }, 1500);
     setBadge("");
@@ -137,6 +138,12 @@ function showAvatar() {
   }
 }
 
+function applyUi(ui) {
+  // only when it changed: a settings change in another tab reaches this page on the next poll
+  const cur = window.vcTheme.current;
+  if (ui && (ui.theme !== cur.theme || (ui.accent || "") !== (cur.accent || ""))) window.vcTheme.apply(ui, true);
+}
+
 function setBadge(html) {
   const b = $("badge");
   b.innerHTML = html;
@@ -147,6 +154,8 @@ async function pollStatus() {
   try {
     const d = await api("/api/bootstrap");
     state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));
+    applyUi(d.ui);
+    refreshCharacters(d.characters);
     const s = d.avatar;
     state.avatarReady = s.ready;
     const boot = $("boot");
@@ -206,25 +215,31 @@ function interrupt() {
   player.reset();
 }
 
-async function sendTurn({ text = "", blob = null }) {
+async function sendTurn({ text = "", blob = null, proactive = 0 }) {
   interrupt();
+  if (proactive) quiet.streak++;
+  else quiet.streak = 0;
+  quiet.reset();
   const fd = new FormData();
   fd.append("character", state.character.id);
   fd.append("video", state.video ? "1" : "0");
-  if (blob) fd.append("audio_file", blob, "speech.webm");
+  if (proactive) { fd.append("proactive", String(proactive)); fd.append("proactive_count", String(quiet.streak)); }
+  else if (blob) fd.append("audio_file", blob, "speech.webm");
   else fd.append("text", text);
-  const shared = await addShared(fd);
+  // speaking up on its own, the character sees the live screen/webcam only;
+  // attached files wait for the user's next message
+  const shared = await addShared(fd, !!proactive);
   setBadge(blob ? 'Listening <span class="dots"><span></span><span></span><span></span></span>' : 'Thinking <span class="dots"><span></span><span></span><span></span></span>');
   let id;
   try {
     id = (await api("/api/turn", { method: "POST", body: fd })).id;
-  } catch (e) { setBadge(""); toast(e.message, true); return; }   // attachments stay, to retry
-  share.files = [];
-  renderTray();
+  } catch (e) { setBadge(""); if (!proactive) toast(e.message, true); return; }   // attachments stay, to retry
+  if (!proactive) { share.files = []; renderTray(); }
 
-  const turn = { id, last: -1, bubble: null };
+  const turn = { id, last: -1, bubble: null, proactive };
   state.turn = turn;
-  if (!blob) { addMsg("user", text, shared.images, shared.docs); turn.userShown = true; }
+  if (proactive) { addMsg("tool", `${state.character.name} spoke up`); turn.userShown = true; }
+  else if (!blob) { addMsg("user", text, shared.images, shared.docs); turn.userShown = true; }
   const es = new EventSource(`/api/turn/${id}/events`);
   turn.es = es;
   es.onmessage = (m) => {
@@ -297,6 +312,7 @@ async function micStart() {
     return;
   }
   interrupt();
+  quiet.reset();
   try {
     mic.stream = mic.stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   } catch (e) { toast("Microphone blocked: " + e.message, true); return; }
@@ -465,7 +481,7 @@ async function addFiles(list) {
   renderTray();
 }
 
-async function addShared(fd) {
+async function addShared(fd, liveOnly = false) {
   // a fresh frame from each live source, plus the attached files
   const images = [], docs = [];
   for (const k of ["screen", "camera"]) {
@@ -475,7 +491,7 @@ async function addShared(fd) {
     const b = await canvasJpeg(v, v.videoWidth, v.videoHeight, k === "screen" ? 1920 : 1280);
     if (b) { fd.append("images", b, k + ".jpg"); fd.append("image_kinds", k); images.push(URL.createObjectURL(b)); }
   }
-  for (const f of share.files) {
+  for (const f of liveOnly ? [] : share.files) {
     if (f.kind === "image") { fd.append("images", f.blob, f.name); fd.append("image_kinds", "file"); images.push(f.url); }
     else { fd.append("files", f.blob, f.name); docs.push(f.name); }
   }
@@ -507,15 +523,70 @@ function setupShare() {
   });
 }
 
+// ------------------------------------------------------------ speaking up
+// A character with "speak up when you are quiet" set starts talking by itself
+// after that many seconds without a word, a key press or a click from the
+// user, at most proactive_max times in a row. It waits while the page is
+// hidden, while the user types, records or listens, and until the user has
+// clicked the page once (browsers block sound before that).
+
+const quiet = {
+  last: Date.now(), streak: 0,
+  reset() { this.last = Date.now(); },
+};
+
+function quietDue() {
+  const c = state.character;
+  const secs = Number(c?.proactive_seconds) || 0;
+  if (secs <= 0) return 0;
+  const max = Math.max(1, Number(c.proactive_max) || 2);
+  if (quiet.streak >= max) return 0;
+  if (state.turn || player.playing || mic.rec) return 0;
+  if (document.visibilityState !== "visible") return 0;
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return 0;
+  if ($("text").value.trim()) return 0;
+  if (state.video && !state.avatarReady) return 0;
+  const idle = Math.round((Date.now() - quiet.last) / 1000);
+  return idle >= secs ? idle : 0;
+}
+
+function setupQuiet() {
+  for (const ev of ["keydown", "pointerdown", "input"]) document.addEventListener(ev, () => quiet.reset(), true);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") quiet.reset(); });
+  setInterval(() => {
+    const idle = quietDue();
+    if (idle) sendTurn({ proactive: idle });
+  }, 1000);
+}
+
 // ------------------------------------------------------------------ setup
 
 async function loadHistory() {
   $("msgs").innerHTML = "";
   try {
     for (const t of await api(`/api/history?character=${encodeURIComponent(state.character.id)}`)) {
-      addMsg("user", t.user, (t.images || []).map((i) => i.url), t.docs || []); addMsg("assistant", t.assistant);
+      if (t.proactive) addMsg("tool", `${state.character.name} spoke up`);
+      else addMsg("user", t.user, (t.images || []).map((i) => i.url), t.docs || []);
+      addMsg("assistant", t.assistant);
     }
   } catch (e) { /* first run */ }
+}
+
+function fillCharacterList() {
+  $("character").innerHTML = state.characters.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+  if (state.character) $("character").value = state.character.id;
+}
+
+function refreshCharacters(list) {
+  // settings edited on the admin page (names, speak-up timing...) apply without a reload
+  if (!list?.length || !state.character) return;
+  const names = (l) => l.map((c) => c.id + "\u0000" + c.name).join("\u0001");
+  const relist = names(list) !== names(state.characters);
+  state.characters = list;
+  const cur = list.find((c) => c.id === state.character.id);
+  if (cur) state.character = cur;
+  if (relist) fillCharacterList();
+  if (!cur) selectCharacter(list[0].id);
 }
 
 function selectCharacter(id) {
@@ -523,6 +594,7 @@ function selectCharacter(id) {
   localStorage.setItem("vc_character", state.character.id);
   $("character").value = state.character.id;
   interrupt();
+  quiet.streak = 0; quiet.reset();
   showAvatar();
   loadHistory();
 }
@@ -535,10 +607,11 @@ function renderButtons() {
 
 async function init() {
   const d = await api("/api/bootstrap");
+  applyUi(d.ui);
   state.characters = d.characters;
   state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));
   const sel = $("character");
-  sel.innerHTML = d.characters.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+  fillCharacterList();
   sel.onchange = () => selectCharacter(sel.value);
   selectCharacter(localStorage.getItem("vc_character") || d.characters[0]?.id);
   renderButtons();
@@ -564,6 +637,7 @@ async function init() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") interrupt(); });
   setupMic();
   setupShare();
+  setupQuiet();
   pollStatus();
 }
 

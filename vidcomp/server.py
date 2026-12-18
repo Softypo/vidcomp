@@ -120,7 +120,7 @@ def favicon():
 @app.get("/api/bootstrap")
 def bootstrap():
     return {"version": __version__, "characters": characters.all(), "avatars": avatars.list_all(),
-            "avatar": avatars.status()}
+            "avatar": avatars.status(), "ui": config.section("ui", default={}) or {}}
 
 
 def _upload_name(f: UploadFile) -> str:
@@ -132,9 +132,11 @@ def _upload_name(f: UploadFile) -> str:
 async def turn(character: str = Form(""), text: str = Form(""), video: str = Form("1"),
                audio_file: UploadFile | None = File(None),
                images: list[UploadFile] | None = File(None), image_kinds: list[str] | None = Form(None),
-               files: list[UploadFile] | None = File(None)):
+               files: list[UploadFile] | None = File(None),
+               proactive: int = Form(0), proactive_count: int = Form(1)):
     """A message: typed text or a recording, plus pictures (screen, webcam,
-    dropped images) and dropped text files."""
+    dropped images) and dropped text files. proactive > 0: no message; the user
+    has been silent that many seconds and the character speaks up by itself."""
     images, files, kinds = images or [], files or [], image_kinds or []
     shared_imgs, docs = [], []
     for f in files:                       # dropped files: pictures go with the pictures
@@ -170,9 +172,10 @@ async def turn(character: str = Form(""), text: str = Form(""), video: str = For
         path = os.path.join(paths.TMP, f"rec_{uuid.uuid4().hex[:8]}{ext}")
         with open(path, "wb") as f:
             f.write(await audio_file.read())
-    elif not text.strip() and not shared_imgs and not docs:
+    elif not text.strip() and not shared_imgs and not docs and proactive <= 0:
         raise HTTPException(400, "say or type something")
-    t = pipeline.start(character, text=text, audio_path=path, video=video == "1", images=shared_imgs, docs=docs)
+    t = pipeline.start(character, text=text, audio_path=path, video=video == "1", images=shared_imgs, docs=docs,
+                       proactive=max(0, proactive), proactive_count=proactive_count)
     return {"id": t.id}
 
 
@@ -327,7 +330,8 @@ async def tts_test(request: Request):
     out = os.path.join(paths.TURNS, "_tests", f"t_{uuid.uuid4().hex[:8]}.wav")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     try:
-        _, dur = await run_in_threadpool(tts_mod.synthesize, text, engine, d.get("voice") or "", d.get("speed"), out)
+        _, dur = await run_in_threadpool(lambda: tts_mod.synthesize(
+            text, engine, d.get("voice") or "", d.get("speed"), out, pitch=d.get("pitch")))
     except Exception as ex:
         raise HTTPException(400, str(ex))
     return {"url": "/data/turns/_tests/" + os.path.basename(out), "duration": round(dur, 2)}

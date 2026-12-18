@@ -25,7 +25,11 @@ DEFAULTS = [
      "voice": "af_heart", "llm": "", "personality": DEFAULT_PERSONALITY},
 ]
 
-FIELDS = ("name", "avatar", "tts_engine", "voice", "llm", "personality", "speed")
+# speed: 0.7-1.4 (None = the global speed); pitch: semitones, -6..6 (None = natural)
+# proactive_seconds: speak up after this long without a word from the user (0 = never)
+# proactive_max: at most this many times in a row while the user stays silent
+FIELDS = ("name", "avatar", "tts_engine", "voice", "llm", "personality", "speed", "pitch",
+          "proactive_seconds", "proactive_max")
 
 
 def _load() -> list:
@@ -62,9 +66,24 @@ def save(data: dict) -> dict:
             items.append(cur)
         for k in FIELDS:
             if k in data:
-                cur[k] = data[k]
+                cur[k] = _clean(k, data[k])
         _save(items)
         return cur
+
+
+def _clean(key: str, v):
+    """Numbers come from the browser's form controls, sometimes as text."""
+    try:
+        if key in ("speed", "pitch"):
+            if v is None or v == "":
+                return None
+            lo, hi = (0.5, 2.0) if key == "speed" else (-12.0, 12.0)
+            return max(lo, min(hi, float(v)))
+        if key in ("proactive_seconds", "proactive_max"):
+            return max(0, int(float(v or 0)))
+    except (TypeError, ValueError):
+        return None if key in ("speed", "pitch") else 0
+    return v
 
 
 def remove(cid: str):

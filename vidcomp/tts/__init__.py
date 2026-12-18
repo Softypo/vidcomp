@@ -5,7 +5,7 @@ import os
 import time
 import uuid
 
-from .. import config, paths
+from .. import audio, config, paths
 from .base import TTSEngine, TTSError
 from .kokoro_tts import KokoroTTS
 from .omnivoice_tts import OmniVoiceTTS
@@ -25,8 +25,10 @@ def get(name: str) -> TTSEngine:
 
 
 def synthesize(text: str, engine: str, voice: str = "", speed: float | None = None,
-               out_path: str | None = None, overrides: dict | None = None) -> tuple[str, float]:
-    """Render text to a WAV file. Returns (path, duration_seconds)."""
+               out_path: str | None = None, overrides: dict | None = None,
+               pitch: float | None = None) -> tuple[str, float]:
+    """Render text to a WAV file. Returns (path, duration_seconds).
+    pitch: semitones up (+) or down (-) from the voice's natural pitch."""
     eng = get(engine)
     cfg = engine_cfg(engine)
     if overrides:
@@ -34,7 +36,13 @@ def synthesize(text: str, engine: str, voice: str = "", speed: float | None = No
     if speed is None:
         speed = float(config.section("tts", "speed", default=1.0) or 1.0)
     out_path = out_path or os.path.join(paths.TMP, f"tts_{int(time.time())}_{uuid.uuid4().hex[:6]}.wav")
-    dur = eng.synthesize(text, out_path, cfg, voice=voice, speed=speed)
+    pitch = max(-12.0, min(12.0, float(pitch or 0)))
+    if eng.native_pitch:
+        dur = eng.synthesize(text, out_path, cfg, voice=voice, speed=speed, pitch=pitch)
+    else:
+        dur = eng.synthesize(text, out_path, cfg, voice=voice, speed=speed)
+        if abs(pitch) >= 0.05:
+            dur = audio.pitch_shift(out_path, pitch)
     return out_path, dur
 
 

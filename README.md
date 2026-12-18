@@ -12,7 +12,9 @@ loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
 - **Voices, local or cloud:**
   - Local: Kokoro (fast, offline) and OmniVoice (voice cloning and voice design).
   - Cloud: Azure AI Speech, Microsoft Edge (free), OpenAI-compatible, ElevenLabs, Fish Audio, Cartesia and MiniMax.
-- **Characters**: each combines a face, a voice, a personality and a model.
+- **Characters**: each combines a face, a voice (with its own speed and pitch), a personality and a model. A
+  character can also speak up on its own when you have been quiet for a while.
+- **Color themes**: dark, light, and several colored themes, or follow Windows' light/dark mode.
 - **One-click install**: no Python, CUDA, Git, ffmpeg or other tools to set up by hand.
 
 Inspired by [Yvette](https://github.com/MartinForsterNL/Yvette), with the remote TTS engines of
@@ -98,9 +100,15 @@ browser at `http://localhost:8900`.
   with the next message only. This needs a vision model, such as Gemma 3 or 4, Qwen2.5-VL or LLaVA. The model
   still sees pictures from the last 2 messages; older ones are dropped to save memory. Screen and webcam sharing
   only work on the PC running vidcomp (or over HTTPS), like the microphone.
+- **Speaking up:** a character can start talking by itself after you have been quiet for a while. Set it per
+  character under *Settings > Characters* (*Speak up when you are quiet*; off by default), including how many
+  times in a row it may do so while you stay silent. Anything you say, type or click starts the wait over. It
+  only happens while the talk page is open and visible, and after you have clicked the page once (browsers
+  block sound until then). With the screen or webcam shared, it can comment on what it sees.
 - **Settings:** the gear icon. From there you can:
   - add characters, avatars and voices
   - set API keys
+  - change the color theme (*Appearance*)
   - see what is running
 
 The first start after installing takes about a minute while the avatar renderer loads. The page shows its
@@ -123,6 +131,11 @@ progress.
 Set engines up under *Settings > Voice engines*: enter the key, pick a voice, click *Save & test*. Then choose
 the engine and voice for a character under *Settings > Characters*. Keys are stored only in
 `data\config.yaml` on this computer, and the browser only ever sees them masked.
+
+Each character can also have its own speaking speed and **pitch** (in semitones, up to 6 up or down). Edge,
+Azure and MiniMax change the pitch themselves (Edge's is approximate). For the other engines, vidcomp shifts
+the finished audio with a formant-preserving pitch shifter, so the voice keeps its timbre and its timing, and
+the lip sync is unaffected. This adds about a tenth of a second per sentence.
 
 ### Avatars
 
