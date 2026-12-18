@@ -30,13 +30,19 @@
     </div>
   </div>
 
+  <div class="tray hidden" id="tray"></div>
   <div class="dock">
     <button class="mic" id="mic" title="Hold to talk (or hold Space)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>
     </button>
     <input type="text" id="text" placeholder="Type a message, or hold the mic / Space to talk" autocomplete="off">
+    <button class="tool" id="attachBtn" title="Share a picture or a text file (you can also drop or paste them here)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+    <button class="tool" id="screenBtn" title="Share your screen: the character sees it with each message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></button>
+    <button class="tool" id="cameraBtn" title="Turn on your webcam: the character sees you with each message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
     <button class="send primary" id="send">Send</button>
   </div>
+  <input type="file" id="fileInput" multiple hidden accept="image/*,.txt,.md,.csv,.json,.yaml,.yml,.log,.xml,.html,.py,.js,.ts,.c,.cpp,.cs,.java,.go,.rs,.sql,.ini,.toml">
+  <div class="dropzone hidden" id="dropzone"><div>Drop pictures or text files to share them</div></div>
   <div class="hint" id="hint"></div>
 
   <aside class="drawer" id="drawer">

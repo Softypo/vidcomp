@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from .. import audio
+from .. import audio, gpu
 from ..log import log
 from .base import Field, TTSEngine, TTSError
 
@@ -28,7 +28,8 @@ class KokoroTTS(TTSEngine):
     description = "Small, fast local voice model. Works offline; English voices (American and British)."
     fields = [
         Field("voice", "Voice", "voice"),
-        Field("device", "Run on", "select", options=["cuda", "cpu"]),
+        Field("device", "Run on", "select", options=["cuda", "cpu"],
+              help="The GPU memory saver (Status page) runs it on the CPU anyway."),
     ]
 
     REPO = "hexgrad/Kokoro-82M"
@@ -64,6 +65,11 @@ class KokoroTTS(TTSEngine):
                 device = "cpu"
             if self._model is None or self._model_device != device:
                 t0 = time.time()
+                if self._model is not None:       # moving devices: free the old copy first
+                    self._model = None
+                    self._pipes.clear()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
                 self._model = KModel(repo_id=self.REPO, config=self._file("config.json"),
                                      model=self._file("kokoro-v1_0.pth")).to(device).eval()
                 self._model_device = device
@@ -74,7 +80,7 @@ class KokoroTTS(TTSEngine):
 
     def preload(self, cfg):
         with self._lock:
-            pipe = self._pipe("a", cfg.get("device") or "cuda")
+            pipe = self._pipe("a", gpu.kokoro_device(cfg))
             for _ in pipe("Hello.", voice=self._file("voices/af_heart.pt")):
                 pass
 
@@ -86,7 +92,7 @@ class KokoroTTS(TTSEngine):
         text = re.sub(r"[*_#`~\[\]]", "", text)
         parts = []
         with self._lock:
-            pipe = self._pipe(lang, cfg.get("device") or "cuda")
+            pipe = self._pipe(lang, gpu.kokoro_device(cfg))
             for _gs, _ps, a in pipe(text, voice=self._file(f"voices/{voice}.pt"), speed=float(speed)):
                 if a is not None:
                     parts.append(a.detach().cpu().numpy() if hasattr(a, "detach") else np.asarray(a))

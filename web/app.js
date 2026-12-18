@@ -173,10 +173,25 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function addMsg(role, text) {
+function addMsg(role, text, images = [], docs = []) {
   const d = document.createElement("div");
   d.className = "msg " + role;
-  d.textContent = text;
+  if (images?.length || docs?.length) {
+    const shots = document.createElement("div");
+    shots.className = "shots";
+    for (const u of images || []) {
+      const im = document.createElement("img");
+      im.src = u; im.alt = "shared picture"; im.onclick = () => window.open(u, "_blank");
+      shots.append(im);
+    }
+    for (const n of docs || []) {
+      const s = document.createElement("span");
+      s.className = "doc"; s.textContent = "\u{1F4C4} " + n;
+      shots.append(s);
+    }
+    d.append(shots);
+  }
+  if (text) d.append(document.createTextNode(text));
   $("msgs").appendChild(d);
   $("msgs").scrollTop = $("msgs").scrollHeight;
   return d;
@@ -198,15 +213,18 @@ async function sendTurn({ text = "", blob = null }) {
   fd.append("video", state.video ? "1" : "0");
   if (blob) fd.append("audio_file", blob, "speech.webm");
   else fd.append("text", text);
+  const shared = await addShared(fd);
   setBadge(blob ? 'Listening <span class="dots"><span></span><span></span><span></span></span>' : 'Thinking <span class="dots"><span></span><span></span><span></span></span>');
   let id;
   try {
     id = (await api("/api/turn", { method: "POST", body: fd })).id;
-  } catch (e) { setBadge(""); toast(e.message, true); return; }
+  } catch (e) { setBadge(""); toast(e.message, true); return; }   // attachments stay, to retry
+  share.files = [];
+  renderTray();
 
   const turn = { id, last: -1, bubble: null };
   state.turn = turn;
-  if (text) addMsg("user", text);
+  if (!blob) { addMsg("user", text, shared.images, shared.docs); turn.userShown = true; }
   const es = new EventSource(`/api/turn/${id}/events`);
   turn.es = es;
   es.onmessage = (m) => {
@@ -223,8 +241,12 @@ async function sendTurn({ text = "", blob = null }) {
 function handle(turn, ev) {
   switch (ev.type) {
     case "user":
-      if (!turn.userShown) { turn.userShown = true; if (!$("msgs").lastElementChild?.classList.contains("user") || $("msgs").lastElementChild.textContent !== ev.text) addMsg("user", ev.text); }
+      if (!turn.userShown) { turn.userShown = true; addMsg("user", ev.text, ev.images, ev.docs); }
       setBadge('Thinking <span class="dots"><span></span><span></span><span></span></span>');
+      break;
+    case "status":
+      if (ev.phase === "reasoning" && !turn.bubble)
+        setBadge(`Thinking \u00b7 ${ev.chars >= 1000 ? (ev.chars / 1000).toFixed(1) + "k" : ev.chars} characters <span class="dots"><span></span><span></span><span></span></span>`);
       break;
     case "text":
       if (!turn.bubble) turn.bubble = addMsg("assistant", "");
@@ -329,13 +351,169 @@ function setupMic() {
   });
 }
 
+// ----------------------------------------------------------------- sharing
+// Pictures and text files for the character to see. The screen and the webcam
+// are live: while on, a fresh frame goes with every message. Picked, dropped
+// and pasted files go with the next message only.
+
+const share = { files: [], live: { screen: null, camera: null } };
+const MAX_IMAGES = 6;
+const TEXT_RE = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|log|xml|html?|css|m?js|tsx?|jsx|py|java|kt|c|h|cpp|hpp|cs|go|rs|rb|php|swift|sql|sh|bat|ps1|lua|r|tex|srt|vtt|rst)$/i;
+const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i;
+
+function imageCount() {
+  return share.files.filter((f) => f.kind === "image").length + (share.live.screen ? 1 : 0) + (share.live.camera ? 1 : 0);
+}
+
+function trayItem(cls, label, onRemove, ...media) {
+  const item = document.createElement("div");
+  item.className = "item " + cls;
+  item.append(...media);
+  if (label) { const l = document.createElement("div"); l.className = "label"; l.textContent = label; item.append(l); }
+  const x = document.createElement("button");
+  x.className = "x"; x.title = "Remove"; x.textContent = "\u00d7"; x.onclick = onRemove;
+  item.append(x);
+  return item;
+}
+
+function renderTray() {
+  const tray = $("tray");
+  tray.replaceChildren();
+  for (const k of ["screen", "camera"]) {
+    const src = share.live[k];
+    if (!src) continue;
+    tray.append(trayItem("live", k === "screen" ? "Screen \u00b7 live" : "Webcam \u00b7 live",
+      () => stopLive(k), src.video));
+    src.video.play().catch(() => {});
+  }
+  share.files.forEach((f, i) => {
+    const remove = () => { share.files.splice(i, 1); renderTray(); };
+    if (f.kind === "image") {
+      const im = document.createElement("img"); im.src = f.url; im.alt = f.name;
+      tray.append(trayItem("", f.name, remove, im));
+    } else {
+      const s = document.createElement("span"); s.textContent = "\u{1F4C4} " + f.name;
+      tray.append(trayItem("doc", "", remove, s));
+    }
+  });
+  const any = tray.children.length > 0;
+  tray.classList.toggle("hidden", !any);
+  document.body.classList.toggle("has-tray", any);
+  $("screenBtn").classList.toggle("on", !!share.live.screen);
+  $("cameraBtn").classList.toggle("on", !!share.live.camera);
+}
+
+async function toggleLive(kind) {
+  if (share.live[kind]) return stopLive(kind);
+  if (imageCount() >= MAX_IMAGES) return toast(`Up to ${MAX_IMAGES} pictures per message`, true);
+  const md = navigator.mediaDevices;
+  let stream;
+  try {
+    stream = kind === "screen"
+      ? await md.getDisplayMedia({ video: { frameRate: 5 }, audio: false })
+      : await md.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    if (kind === "camera") toast("Webcam blocked or not found: " + e.message, true);
+    else if (e.name !== "NotAllowedError") toast("Screen sharing failed: " + e.message, true);
+    return;   // closing the screen picker is not an error
+  }
+  const video = document.createElement("video");
+  video.muted = true; video.playsInline = true; video.autoplay = true; video.srcObject = stream;
+  if (kind === "camera") video.style.transform = "scaleX(-1)";   // mirror the preview only
+  stream.getVideoTracks()[0].addEventListener("ended", () => stopLive(kind));
+  share.live[kind] = { stream, video };
+  renderTray();
+  toast(kind === "screen" ? "Sharing your screen: each message includes a picture of it" : "Webcam on: each message includes a picture from it");
+}
+
+function stopLive(kind) {
+  const src = share.live[kind];
+  if (!src) return;
+  src.stream.getTracks().forEach((t) => t.stop());
+  share.live[kind] = null;
+  renderTray();
+}
+
+function canvasJpeg(source, w, h, maxSide, quality = 0.85) {
+  const s = Math.min(1, maxSide / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+  c.getContext("2d").drawImage(source, 0, 0, c.width, c.height);
+  return new Promise((res) => c.toBlob(res, "image/jpeg", quality));
+}
+
+async function toJpeg(file) {
+  // scales big photos down before upload and turns HEIC (iPhone) into JPEG where the browser can read it
+  const bmp = await createImageBitmap(file);
+  try { return await canvasJpeg(bmp, bmp.width, bmp.height, 2048, 0.9); } finally { bmp.close?.(); }
+}
+
+async function addFiles(list) {
+  for (const f of list) {
+    if (f.type.startsWith("image/") || IMG_RE.test(f.name || "")) {
+      if (imageCount() >= MAX_IMAGES) { toast(`Up to ${MAX_IMAGES} pictures per message`, true); break; }
+      let blob = f;
+      try { blob = (await toJpeg(f)) || f; } catch (e) { /* the server will try */ }
+      share.files.push({ kind: "image", blob, name: f.name || "pasted picture", url: URL.createObjectURL(blob) });
+    } else if (TEXT_RE.test(f.name || "") || f.type.startsWith("text/")) {
+      if (f.size > 2000000) { toast(`${f.name} is too large to share (2 MB at most)`, true); continue; }
+      share.files.push({ kind: "doc", blob: f, name: f.name });
+    } else {
+      toast(`${f.name}: only pictures and text files can be shared`, true);
+    }
+  }
+  renderTray();
+}
+
+async function addShared(fd) {
+  // a fresh frame from each live source, plus the attached files
+  const images = [], docs = [];
+  for (const k of ["screen", "camera"]) {
+    const src = share.live[k];
+    const v = src?.video;
+    if (!v || !v.videoWidth) continue;
+    const b = await canvasJpeg(v, v.videoWidth, v.videoHeight, k === "screen" ? 1920 : 1280);
+    if (b) { fd.append("images", b, k + ".jpg"); fd.append("image_kinds", k); images.push(URL.createObjectURL(b)); }
+  }
+  for (const f of share.files) {
+    if (f.kind === "image") { fd.append("images", f.blob, f.name); fd.append("image_kinds", "file"); images.push(f.url); }
+    else { fd.append("files", f.blob, f.name); docs.push(f.name); }
+  }
+  return { images, docs };
+}
+
+function setupShare() {
+  const md = navigator.mediaDevices;
+  $("screenBtn").classList.toggle("hidden", !md?.getDisplayMedia);
+  $("cameraBtn").classList.toggle("hidden", !md?.getUserMedia);
+  $("attachBtn").onclick = () => $("fileInput").click();
+  $("fileInput").onchange = (e) => { addFiles([...e.target.files]); e.target.value = ""; };
+  $("screenBtn").onclick = () => toggleLive("screen");
+  $("cameraBtn").onclick = () => toggleLive("camera");
+
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  let depth = 0;
+  window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; $("dropzone").classList.remove("hidden"); });
+  window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; $("dropzone").classList.add("hidden"); } });
+  window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); depth = 0; $("dropzone").classList.add("hidden");
+    addFiles([...e.dataTransfer.files]);
+  });
+  document.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+}
+
 // ------------------------------------------------------------------ setup
 
 async function loadHistory() {
   $("msgs").innerHTML = "";
   try {
     for (const t of await api(`/api/history?character=${encodeURIComponent(state.character.id)}`)) {
-      addMsg("user", t.user); addMsg("assistant", t.assistant);
+      addMsg("user", t.user, (t.images || []).map((i) => i.url), t.docs || []); addMsg("assistant", t.assistant);
     }
   } catch (e) { /* first run */ }
 }
@@ -377,7 +555,7 @@ async function init() {
   };
   const send = () => {
     const t = $("text").value.trim();
-    if (!t) return;
+    if (!t && !share.files.length && !share.live.screen && !share.live.camera) return;
     $("text").value = "";
     sendTurn({ text: t });
   };
@@ -385,6 +563,7 @@ async function init() {
   $("text").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); if (e.key === "Escape") interrupt(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") interrupt(); });
   setupMic();
+  setupShare();
   pollStatus();
 }
 

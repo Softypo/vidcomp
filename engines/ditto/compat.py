@@ -33,6 +33,40 @@ except Exception as e:  # pragma: no cover
     print(f"[compat] onnxruntime preload failed: {e}", flush=True)
 
 
+# GPU memory: upstream opens every ONNX model on CUDA with default options,
+# whose memory arena grows in powers of two and whose cuDNN search reserves big
+# workspaces. The face detector and landmark models only run once per avatar
+# image (the result is cached), so they run on the CPU; the rest keep CUDA with
+# lean settings. Saves GPU memory for a local language model.
+_CPU_ONLY = ("det_10g", "2d106det", "landmark203")
+_CUDA_LEAN = {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC",
+              "cudnn_conv_use_max_workspace": "0"}
+
+try:
+    _OrigSession = ort.InferenceSession
+
+    class _LeanSession(_OrigSession):
+        def __init__(self, path_or_bytes, sess_options=None, providers=None, provider_options=None, **kw):
+            name = os.path.basename(str(path_or_bytes)) if isinstance(path_or_bytes, (str, os.PathLike)) else ""
+            if providers:
+                if any(k in name for k in _CPU_ONLY):
+                    providers = ["CPUExecutionProvider"]
+                else:
+                    lean = []
+                    for p in providers:
+                        if p == "CUDAExecutionProvider":
+                            p = ("CUDAExecutionProvider", dict(_CUDA_LEAN))
+                        elif isinstance(p, tuple) and p[0] == "CUDAExecutionProvider":
+                            p = (p[0], {**_CUDA_LEAN, **(p[1] or {})})
+                        lean.append(p)
+                    providers = lean
+            super().__init__(path_or_bytes, sess_options, providers, provider_options, **kw)
+
+    ort.InferenceSession = _LeanSession
+except Exception as e:  # pragma: no cover
+    print(f"[compat] could not tune onnxruntime sessions: {e}", flush=True)
+
+
 def blend_images_cy(mask_warped, frame_warped, frame_rgb, result):
     """numpy port of core/utils/blend/blend_impl.c (same maths, no compiler)."""
     m = mask_warped[..., None].astype(np.float32, copy=False)

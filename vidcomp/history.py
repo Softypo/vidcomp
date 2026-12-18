@@ -45,11 +45,39 @@ def clear(cid: str):
             os.remove(_file(cid))
 
 
-def messages(cid: str, turns: int) -> list:
+def messages(cid: str, turns: int, keep_media: int = 2) -> list:
+    """Earlier turns as chat messages. Pictures and file contents are sent again
+    only for the last keep_media turns; older ones become a short note."""
     out = []
-    for t in load(cid)[-turns:]:
-        if t.get("user"):
-            out.append({"role": "user", "content": t["user"]})
+    items = load(cid)[-turns:] if turns > 0 else []
+    for n, t in enumerate(items):
+        recent = n >= len(items) - keep_media
+        shared = t.get("images") or t.get("docs")
+        if recent and t.get("llm_user"):
+            m = {"role": "user", "content": t["llm_user"]}
+            imgs = [_turn_file(u.get("url", "")) for u in t.get("images") or []]
+            imgs = [p for p in imgs if p and os.path.isfile(p)]
+            if imgs:
+                m["images"] = imgs
+            out.append(m)
+        elif t.get("user") or shared:
+            note = ""
+            if shared:
+                what = [f"{len(t.get('images') or [])} picture(s)"] if t.get("images") else []
+                what += list(t.get("docs") or [])
+                note = "[Earlier I shared " + ", ".join(what) + "; you can no longer see it.] "
+            out.append({"role": "user", "content": note + (t.get("user") or "")})
         if t.get("assistant"):
             out.append({"role": "assistant", "content": t["assistant"]})
     return out
+
+
+def _turn_file(url: str) -> str:
+    """/data/turns/<id>/<file> -> its path, or '' if the url is not a turn file."""
+    parts = url.split("/")
+    if len(parts) != 5 or parts[:3] != ["", "data", "turns"]:
+        return ""
+    tid, name = parts[3], parts[4]
+    if not all(c.isalnum() or c in "-_." for c in tid + name) or ".." in tid + name:
+        return ""
+    return os.path.join(paths.TURNS, tid, name)

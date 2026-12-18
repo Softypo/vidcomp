@@ -7,6 +7,8 @@ loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
 - **Speech recognition** with Whisper, running locally.
 - **Any language model** with an OpenAI-compatible API: LM Studio, Ollama, OpenAI, OpenRouter, Groq and others.
   The assistant can search the web, read pages, check the weather and remember things about you.
+- **It can see:** share your screen, turn on your webcam, or drop pictures and text files into the page, and a
+  vision model sees them with your message.
 - **Voices, local or cloud:**
   - Local: Kokoro (fast, offline) and OmniVoice (voice cloning and voice design).
   - Cloud: Azure AI Speech, Microsoft Edge (free), OpenAI-compatible, ElevenLabs, Fish Audio, Cartesia and MiniMax.
@@ -64,8 +66,22 @@ vidcomp needs a language model. The easiest options:
 - **Cloud**: in *Settings > Language model*, add your API key to the OpenAI preset, or add any other
   OpenAI-compatible service, such as OpenRouter or Groq.
 
-A local model shares the GPU with the avatar. On an 8 to 12 GB card, pick a model of about 8B parameters, or
-use a cloud model.
+A local model shares the GPU with the avatar.
+
+- On an 8 to 12 GB card, pick a model of about 8B parameters, or use a cloud model.
+- On a 24 GB card, a model file of up to about 16 GB fits, for example a 26B mixture-of-experts model at 4 bits.
+
+vidcomp uses less GPU memory when the model runs on the same PC (see *GPU memory* below). For Ollama it also:
+
+- turns the model's thinking off;
+- asks for an 8k context instead of Ollama's default, which can be 32k on a 24 GB card;
+- loads the model once its own models are loaded;
+- keeps the model loaded for 30 minutes between replies.
+
+You can change all of this per model under *Settings > Language model*.
+
+**Thinking models** (Gemma 4, Qwen 3, DeepSeek R1 and others) can reason for a long time before they say
+anything, and may use up the whole reply budget doing it. For conversation, leave *Thinking* off.
 
 ## Use
 
@@ -75,7 +91,13 @@ browser at `http://localhost:8900`.
 - **Talk:** hold the mic button or the Space bar and release to send. Click the mic once for hands-free
   recording, and click again to send. You can also type.
 - **Interrupt:** press Esc, or just start talking.
-- **Video on or off:** the camera button switches to voice only, which is faster.
+- **Video on or off:** the camera button in the top bar switches to voice only, which is faster.
+- **Show it things:** the buttons next to the text box share pictures and text files, your screen, or your
+  webcam. You can also drag files onto the page or paste a picture with Ctrl+V. While the screen or webcam is on,
+  every message you send (spoken or typed) includes a fresh picture from it. A picked, dropped or pasted file goes
+  with the next message only. This needs a vision model, such as Gemma 3 or 4, Qwen2.5-VL or LLaVA. The model
+  still sees pictures from the last 2 messages; older ones are dropped to save memory. Screen and webcam sharing
+  only work on the PC running vidcomp (or over HTTPS), like the microphone.
 - **Settings:** the gear icon. From there you can:
   - add characters, avatars and voices
   - set API keys
@@ -115,6 +137,26 @@ little less smooth. On an RTX 3060, full rate renders at about 15 frames/s and h
 so it uses half rate. You can force either mode, or lower *Quality steps*, under *Settings > Avatars*. You can
 also turn the video off.
 
+### GPU memory
+
+The avatar renderer, Whisper and Kokoro together use about 5 GB of GPU memory. When the language model runs on
+the same PC, the **GPU memory saver** turns on automatically and saves about 2 GB more:
+
+- Kokoro runs on the processor.
+- The avatar's audio analysis runs on the processor, while the previous clip renders on the GPU.
+- OmniVoice unloads after 2 idle minutes.
+
+The first words come about a second later. Switch it on, off or back to automatic under *Settings > Status*. The
+same page shows how much of the language model fits on the graphics card. If it is less than 100%, part of the
+model runs on the processor and replies are several times slower. To fix that, lower the context size, choose a
+smaller model, or click *Reload model*. A model that was loaded before vidcomp started may have taken memory the
+avatar now needs; reloading it fixes that.
+
+Optional Ollama settings that save more memory: set the Windows environment variables `OLLAMA_FLASH_ATTENTION=1`
+and `OLLAMA_KV_CACHE_TYPE=q8_0`, then restart Ollama. Both make the context use less memory.
+
+### Response time
+
 The first sentence of a reply is voiced and rendered on its own. The face starts talking about 3 to 5 seconds
 after you finish speaking, not counting the language model's own time. While it talks, the rest renders in the
 background.
@@ -149,6 +191,11 @@ folder and the two shortcuts. To keep your characters and settings, copy `data\`
   use the slower renderer without the TensorRT optimizations, set *Settings > Avatars > Decoder* to *PyTorch*.
 - **"Cannot reach the language model":** start LM Studio's server or Ollama, or check the URL under *Settings >
   Language model*.
+- **Replies are slow, or "the model used its whole reply budget for thinking":** turn *Thinking* off under
+  *Settings > Language model*. Then check *Settings > Status*: if less than 100% of the model is on the graphics
+  card, see *GPU memory* above.
+- **"The model cannot see pictures":** the model has no vision support. Choose a vision model, or send the
+  message without the picture.
 - **Company networks:** vidcomp uses the Windows certificate store and the Windows proxy setting, so it usually
   works behind company proxies and TLS inspection without changes.
 - Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `omnivoice.log`, `install.log`).

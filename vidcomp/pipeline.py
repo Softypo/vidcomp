@@ -14,11 +14,13 @@ import threading
 import time
 import uuid
 
-from . import avatars, characters, config, history, llm, memory, paths, stt
+from . import avatars, characters, config, history, llm, memory, paths, stt, vision
 from . import tts as tts_mod
 from .log import log
 
 TURNS: dict[str, "Turn"] = {}
+VISION_NOTE = ("\n- The user can show you their screen, their webcam or pictures. When they do, react to what you "
+               "actually see in the image, briefly and naturally; do not describe it in detail unless asked.")
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
@@ -38,6 +40,8 @@ class Turn:
         self.done = False
         self.cancelled = False
         self.user_text = ""
+        self.images: list[dict] = []   # {"file", "kind", "name"} inside self.dir
+        self.docs: list[dict] = []     # {"name", "text"}
         self.assistant_text = ""
         self.clips: list[dict] = []
         self.created = time.time()
@@ -56,8 +60,17 @@ class Turn:
             raise Cancelled()
 
 
-def start(character_id: str, text: str = "", audio_path: str = "", video: bool = True) -> Turn:
+def start(character_id: str, text: str = "", audio_path: str = "", video: bool = True,
+          images: list[dict] | None = None, docs: list[dict] | None = None) -> Turn:
+    """images: [{"data": jpeg bytes, "kind": screen|camera|file, "name"}] (already
+    normalized by vision.normalize_image); docs: [{"name", "text"}]."""
     t = Turn(character_id, video)
+    for i, im in enumerate(images or []):
+        name = f"img_{i}.jpg"
+        with open(os.path.join(t.dir, name), "wb") as f:
+            f.write(im["data"])
+        t.images.append({"file": name, "kind": im.get("kind") or "file", "name": im.get("name") or ""})
+    t.docs = list(docs or [])
     TURNS[t.id] = t
     for tid in [k for k, v in TURNS.items() if time.time() - v.created > 3600]:
         TURNS.pop(tid, None)
@@ -70,11 +83,12 @@ def _run(t: Turn, text: str, audio_path: str):
         if audio_path:
             t.emit("status", phase="listening")
             text = stt.transcribe(audio_path)
-            if not text:
+            if not text and not (t.images or t.docs):
                 t.emit("error", message="I didn't catch that. Try again?")
                 return
-        t.user_text = text.strip()
-        t.emit("user", text=t.user_text)
+        t.user_text = (text or "").strip()
+        t.emit("user", text=t.user_text, images=[t.url(i["file"]) for i in t.images],
+               docs=[d["name"] for d in t.docs])
         _respond(t)
     except Cancelled:
         t.emit("cancelled")
@@ -87,10 +101,14 @@ def _run(t: Turn, text: str, audio_path: str):
                 os.remove(audio_path)
             except OSError:
                 pass
-        if t.user_text and t.assistant_text:
-            history.append(t.character["id"], {
-                "id": t.id, "t": int(t.created), "user": t.user_text, "assistant": t.assistant_text.strip(),
-                "clips": t.clips})
+        if (t.user_text or t.images or t.docs) and t.assistant_text:
+            entry = {"id": t.id, "t": int(t.created), "user": t.user_text, "assistant": t.assistant_text.strip(),
+                     "clips": t.clips}
+            if t.images or t.docs:
+                entry["images"] = [{"url": t.url(i["file"]), "kind": i["kind"], "name": i["name"]} for i in t.images]
+                entry["docs"] = [d["name"] for d in t.docs]
+                entry["llm_user"] = vision.build_user_content(t.user_text, t.images, t.docs)
+            history.append(t.character["id"], entry)
         with t.cv:
             t.done = True
             t.events.append({"seq": len(t.events), "type": "done"})
@@ -142,6 +160,7 @@ def _respond(t: Turn):
                 t.clips.append(clip)
                 t.emit("audio", **clip)
                 if want_video:
+                    avatars.prefetch(wav)
                     with cv:
                         render_q.append({"i": idx, "wav": wav})
                         cv.notify_all()
@@ -200,12 +219,27 @@ def _respond(t: Turn):
     def on_tool(name, args, result):
         t.emit("tool", name=name, args=args)
 
+    last_think = [0.0]
+
+    def on_think(chars: int):
+        t.check()
+        if time.time() - last_think[0] > 0.5:       # progress for the "thinking" badge
+            last_think[0] = time.time()
+            t.emit("status", phase="reasoning", chars=chars)
+
     t.emit("status", phase="thinking")
-    msgs = [{"role": "system", "content": characters.system_prompt(c) + memory.prompt_block(c["id"])}]
-    msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16))
-    msgs.append({"role": "user", "content": t.user_text})
+    system = characters.system_prompt(c) + memory.prompt_block(c["id"])
+    if t.images:
+        system += VISION_NOTE
+    msgs = [{"role": "system", "content": system}]
+    msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16),
+                             keep_media=int(config.section("vision", "history_turns", default=2) or 0))
+    user = {"role": "user", "content": vision.build_user_content(t.user_text, t.images, t.docs)}
+    if t.images:
+        user["images"] = [os.path.join(t.dir, i["file"]) for i in t.images]
+    msgs.append(user)
     try:
-        llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool)
+        llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool, on_think=on_think)
     finally:
         with cv:
             if buf["text"].strip():

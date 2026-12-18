@@ -118,15 +118,45 @@ async function voicePicker(engine, obj, key) {
 const TABS = {
   async status() {
     const box = h("div");
-    main.replaceChildren(h("h1", {}, "Status"), h("p", { class: "lead" }, "What is running, and its health."), box);
+    S.gpu = S.gpu || {};
+    if (S.gpu.save_memory === true) S.gpu.save_memory = "on";
+    if (S.gpu.save_memory === false) S.gpu.save_memory = "off";
+    const saverNote = h("span", { class: "muted small" });
+    main.replaceChildren(h("h1", {}, "Status"), h("p", { class: "lead" }, "What is running, and its health."),
+      h("div", { class: "card" },
+        h("h3", {}, "GPU memory saver"),
+        h("p", { class: "muted small", style: "margin:2px 0 10px" },
+          "Leaves about 2 GB of GPU memory for a language model running on this computer (Ollama, LM Studio): " +
+          "Kokoro and the avatar's audio analysis use the processor, and OmniVoice unloads after 2 idle minutes. " +
+          "The first words come about a second later."),
+        h("div", { class: "row wrap" },
+          h("div", { style: "min-width:260px" }, select(S.gpu, "save_memory", [["auto", "Automatic (on when the language model runs on this PC)"], ["on", "On"], ["off", "Off"]])),
+          h("button", { class: "primary", onclick: (e) => busy(e.target, async () => { await saveSettings("Saved; the avatar renderer restarts"); }) }, "Save"),
+          saverNote)),
+      box);
     const draw = async () => {
       let s;
       try { s = await api("/api/status"); } catch (e) { return; }
       const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
-      const a = s.avatar, o = s.omnivoice, g = s.gpu;
+      const a = s.avatar, o = s.omnivoice, g = s.gpu, m = s.llm || {};
       const omniInstall = o.install;
+      saverNote.textContent = s.saver.on ? "Currently on." : "Currently off.";
+      const llmCard = h("div", { class: "card" }, h("h3", {}, "Language model"),
+        h("div", { class: "stat" }, h("span", { class: "muted" }, "Model"), h("span", {}, m.model || "first available")),
+        m.kind === "ollama"
+          ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"),
+               m.error ? pill(false, "", "Ollama not reachable") : m.loaded ? pill(true, "loaded") : h("span", { class: "muted" }, "loads when used")),
+             m.loaded ? h("div", { class: "stat" }, h("span", { class: "muted" }, "On the graphics card"),
+               pill(m.gpu_pct >= 100, `${m.gpu_pct}% of ${m.size_gb} GB`, `${m.gpu_pct}% of ${m.size_gb} GB`, true)) : null,
+             m.loaded ? h("div", { class: "stat" }, h("span", { class: "muted" }, "Context"), h("span", {}, `${m.context} tokens`)) : null,
+             m.loaded && m.gpu_pct < 100 ? h("p", { class: "small", style: "color:var(--warn)" },
+               "Part of the model runs on the processor, which makes replies several times slower. Turn on the GPU memory saver above, " +
+               "lower the context size on the Language model page, choose a smaller model, or click Reload.") : null,
+             h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/llm/reload", { method: "POST" }); toast(r && r.loaded ? `Loaded: ${r.gpu_pct}% on the graphics card` : "Reloaded"); }) }, "Reload model"))]
+          : h("div", { class: "stat" }, h("span", { class: "muted" }, "Server"), h("span", {}, m.kind === "openai" ? "OpenAI-compatible" : "-")));
       box.replaceChildren(
         h("div", { class: "grid" },
+          llmCard,
           h("div", { class: "card" }, h("h3", {}, "Graphics card"),
             g ? [h("div", { class: "stat" }, h("span", {}, g.name)),
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Memory"), h("span", {}, `${(g.used_mb / 1024).toFixed(1)} / ${(g.total_mb / 1024).toFixed(1)} GB`)),
@@ -387,6 +417,7 @@ const TABS = {
   // ---------------------------------------------------------------------
   async llm() {
     const L = S.llm;
+    const V = S.vision = S.vision || { max_side: 1280, history_turns: 2 };
     const list = h("div");
     main.replaceChildren(
       h("h1", {}, "Language model"),
@@ -394,18 +425,26 @@ const TABS = {
       h("div", { class: "card" }, h("div", { class: "form" },
         field("Default model", select(L, "active", L.presets.map((p) => p.name))),
         field("Remembered turns", text(L, "history_turns", { type: "number" }), "How many previous exchanges the model sees."),
-        h("div", { class: "field" }, h("label", {}, "Tools"), checkbox(L, "tools", "Web search, weather, web pages, memory"), h("div", { class: "help" }, "Turned off automatically if the model does not support tools."))),
+        h("div", { class: "field" }, h("label", {}, "Tools"), checkbox(L, "tools", "Web search, weather, web pages, memory"), h("div", { class: "help" }, "Turned off automatically if the model does not support tools.")),
+        field("Shared pictures: size", select(V, "max_side", [[768, "768 px (fewest tokens)"], [1024, "1024 px"], [1280, "1280 px (default)"], [1600, "1600 px"], [2048, "2048 px (small text)"]]), "Screen captures, webcam frames and dropped pictures are scaled down to this. Needs a vision model."),
+        field("Shared pictures: remembered turns", text(V, "history_turns", { type: "number" }), "How many earlier messages' pictures the model still sees (each costs memory and time).")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))),
       list,
-      h("button", { onclick: () => { L.presets.push({ name: "New model", base_url: "http://localhost:1234/v1", api_key: "", model: "", temperature: 0.7, max_tokens: 1024 }); TABS.llm(); } }, "+ Add a model"));
+      h("button", { onclick: () => { L.presets.push({ name: "New model", base_url: "http://localhost:1234/v1", api_key: "", model: "", temperature: 0.7, max_tokens: 1024, think: "off", context: 8192, keep_alive: "30m" }); TABS.llm(); } }, "+ Add a model"));
 
     L.presets.forEach((p, i) => {
+      // fill in the defaults for models saved by an older version
+      if (p.think === false || p.think == null) p.think = "off";
+      if (p.think === true) p.think = "on";
+      if (p.context == null) p.context = 8192;
+      if (p.keep_alive == null) p.keep_alive = "30m";
+      if (p.api == null) p.api = "auto";
       const models = h("datalist", { id: "models" + i });
       const modelInp = h("input", { type: "text", list: "models" + i, value: p.model || "", placeholder: "empty = first loaded model", oninput: (e) => { p.model = e.target.value; } });
       list.append(h("div", { class: "card" },
         h("div", { class: "form" },
           field("Name", text(p, "name")),
-          field("Base URL", text(p, "base_url"), "LM Studio: http://localhost:1234/v1 \u00b7 Ollama: http://localhost:11434/v1"),
+          field("Base URL", text(p, "base_url"), "LM Studio: http://localhost:1234/v1 \u00b7 Ollama: http://localhost:11434/v1 (vidcomp then uses Ollama's own API)"),
           field("API key", text(p, "api_key", { type: "password", placeholder: "not needed for local servers" })),
           field("Model", h("div", { class: "row" }, modelInp, models, h("button", { onclick: (e) => busy(e.target, async () => {
             const ms = await api("/api/llm/models", { json: p });
@@ -414,7 +453,14 @@ const TABS = {
             modelInp.focus();
           }) }, "List"))),
           field("Creativity (temperature)", range(p, "temperature", 0, 1.5, 0.05, (v) => v.toFixed(2))),
-          field("Max reply length (tokens)", text(p, "max_tokens", { type: "number" }))),
+          field("Max reply length (tokens)", text(p, "max_tokens", { type: "number" }), "With thinking on, at least 4096 are used."),
+          field("Thinking", select(p, "think", [["off", "Off: fast replies (recommended)"], ["on", "On: reasons first (slow)"], ["auto", "The model's default"]]),
+            "Thinking models (Gemma 4, Qwen 3, DeepSeek R1...) can think for a long time before saying anything."),
+          field("Server type", select(p, "api", [["auto", "Detect automatically"], ["ollama", "Ollama"], ["openai", "OpenAI-compatible"]])),
+          field("Context size (Ollama)", select(p, "context", [[2048, "2k tokens"], [4096, "4k tokens"], [8192, "8k tokens (recommended)"], [16384, "16k tokens"], [32768, "32k tokens"], [0, "Ollama's default"]]),
+            "How much of the conversation the model can see. Bigger needs more GPU memory: Ollama's default can be 32k."),
+          field("Keep loaded (Ollama)", select(p, "keep_alive", [["5m", "5 minutes"], ["30m", "30 minutes"], ["2h", "2 hours"], ["-1", "Always"], ["0", "Unload after each reply"]]),
+            "How long the model stays in memory after a reply; loading a large model takes a while.")),
         h("div", { class: "actions" },
           h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"),
           h("button", { onclick: (e) => busy(e.target, async () => { await saveSettings("Saved; testing..."); const r = await api("/api/llm/test", { json: { name: p.name } }); toast("Reply: " + r.reply); }) }, "Save & test"),

@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from .. import audio, config, paths, voices
+from .. import audio, config, gpu, paths, voices
 from ..procs import EngineProcess
 from .base import Field, TTSEngine, TTSError
 
@@ -31,6 +31,8 @@ def _idle_reaper():
         time.sleep(60)
         try:
             mins = float(_cfg().get("unload_after_minutes", 30) or 0)
+            if gpu.saver():
+                mins = min(mins, 2) if mins > 0 else 2   # leave GPU memory for the language model
             if mins > 0 and PROC.running() and time.time() - PROC.last_used > mins * 60:
                 PROC.stop()
         except Exception:

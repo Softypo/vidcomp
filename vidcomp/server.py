@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, audio, avatars, characters, config, history, llm, memory, paths, pipeline, stt, voices
+from . import __version__, audio, avatars, characters, config, gpu, history, llm, memory, paths, pipeline, stt, vision, voices
 from . import tts as tts_mod
 from .log import RING, log
 from .tts.omnivoice_tts import PROC as OMNI_PROC
@@ -123,18 +123,56 @@ def bootstrap():
             "avatar": avatars.status()}
 
 
+def _upload_name(f: UploadFile) -> str:
+    name = os.path.basename((f.filename or "").replace("\\", "/"))
+    return "".join(c for c in name if c.isprintable())[:80]
+
+
 @app.post("/api/turn")
 async def turn(character: str = Form(""), text: str = Form(""), video: str = Form("1"),
-               audio_file: UploadFile | None = File(None)):
+               audio_file: UploadFile | None = File(None),
+               images: list[UploadFile] | None = File(None), image_kinds: list[str] | None = Form(None),
+               files: list[UploadFile] | None = File(None)):
+    """A message: typed text or a recording, plus pictures (screen, webcam,
+    dropped images) and dropped text files."""
+    images, files, kinds = images or [], files or [], image_kinds or []
+    shared_imgs, docs = [], []
+    for f in files:                       # dropped files: pictures go with the pictures
+        data = await f.read()
+        name = _upload_name(f)
+        if (f.content_type or "").startswith("image/") or os.path.splitext(name)[1].lower() in (
+                ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
+            images.append(f)
+            kinds.append("file")
+            await f.seek(0)
+        elif vision.is_text_file(name) or (f.content_type or "").startswith("text/"):
+            try:
+                docs.append({"name": name or "file.txt", "text": vision.read_text(name, data)})
+            except vision.ShareError as e:
+                raise HTTPException(400, str(e))
+        else:
+            raise HTTPException(400, f"{name or 'That file'}: only pictures and text files can be shared.")
+    if len(images) > vision.MAX_IMAGES:
+        raise HTTPException(400, f"Share up to {vision.MAX_IMAGES} pictures per message.")
+    if len(docs) > vision.MAX_DOCS:
+        raise HTTPException(400, f"Share up to {vision.MAX_DOCS} text files per message.")
+    for i, f in enumerate(images):
+        try:
+            jpeg = await run_in_threadpool(vision.normalize_image, await f.read())
+        except vision.ShareError as e:
+            raise HTTPException(400, str(e))
+        kind = kinds[i] if i < len(kinds) and kinds[i] in ("screen", "camera", "file") else "file"
+        shared_imgs.append({"data": jpeg, "kind": kind, "name": _upload_name(f) if kind == "file" else ""})
+
     path = ""
     if audio_file is not None:
         ext = os.path.splitext(audio_file.filename or "")[1] or ".webm"
         path = os.path.join(paths.TMP, f"rec_{uuid.uuid4().hex[:8]}{ext}")
         with open(path, "wb") as f:
             f.write(await audio_file.read())
-    elif not text.strip():
+    elif not text.strip() and not shared_imgs and not docs:
         raise HTTPException(400, "say or type something")
-    t = pipeline.start(character, text=text, audio_path=path, video=video == "1")
+    t = pipeline.start(character, text=text, audio_path=path, video=video == "1", images=shared_imgs, docs=docs)
     return {"id": t.id}
 
 
@@ -367,6 +405,7 @@ async def save_settings(request: Request):
     new = await request.json()
     old = config.get()
     merged = config.unmask(new, old)
+    saver_before = gpu.saver()
     stt_changed = merged.get("stt") != old.get("stt")
     avatar_changed = {k: (merged.get("avatar") or {}).get(k) for k in ("port", "decoder")} != \
         {k: (old.get("avatar") or {}).get(k) for k in ("port", "decoder")}
@@ -375,9 +414,22 @@ async def save_settings(request: Request):
     if stt_changed:
         stt.unload()
         threading.Thread(target=stt.preload, daemon=True).start()
-    if avatar_changed:
+    saver_changed = gpu.saver() != saver_before
+    if saver_changed:
+        log.info(f"GPU memory saver {'on' if gpu.saver() else 'off'}")
+        threading.Thread(target=_reload_kokoro, daemon=True).start()
+    if avatar_changed or saver_changed:
         threading.Thread(target=lambda: (avatars.PROC.stop(), avatars.PROC.ensure(wait=False)), daemon=True).start()
     return config.masked(config.get())
+
+
+def _reload_kokoro():
+    """Move Kokoro to the device the saver setting asks for, if it is in use."""
+    if any(c.get("tts_engine") == "kokoro" for c in characters.all()):
+        try:
+            tts_mod.get("kokoro").preload(tts_mod.engine_cfg("kokoro"))
+        except Exception as e:
+            log.error(f"Kokoro failed to load: {e}")
 
 
 @app.post("/api/llm/models")
@@ -389,6 +441,16 @@ async def llm_models(request: Request):
         return await run_in_threadpool(llm.list_models, p)
     except Exception as ex:
         raise HTTPException(502, f"could not reach {p.get('base_url')}: {ex}")
+
+
+@app.post("/api/llm/reload")
+async def llm_reload():
+    """Unload and load the model again (Ollama), so it is placed on the GPU with
+    everything vidcomp needs already loaded."""
+    try:
+        return await run_in_threadpool(llm.reload)
+    except Exception as ex:
+        raise HTTPException(502, str(ex))
 
 
 @app.post("/api/llm/test")
@@ -436,22 +498,13 @@ def clear_memory(cid: str):
 _install_jobs: dict = {}
 
 
-def _gpu():
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,driver_version",
-                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
-        name, used, total, util, drv = [x.strip() for x in out.splitlines()[0].split(",")]
-        return {"name": name, "used_mb": int(used), "total_mb": int(total), "util": int(util), "driver": drv}
-    except Exception:
-        return None
-
-
 @app.get("/api/status")
 def status():
     return {
         "version": __version__,
-        "gpu": _gpu(),
+        "gpu": gpu.info(),
+        "saver": {"on": gpu.saver(), "llm_local": gpu.llm_is_local()},
+        "llm": llm.status(),
         "avatar": avatars.status(),
         "stt": stt.status(),
         "omnivoice": {"installed": OMNI_PROC.installed(), "running": OMNI_PROC.running(),

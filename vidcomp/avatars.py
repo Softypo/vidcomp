@@ -10,7 +10,7 @@ import uuid
 
 import httpx
 
-from . import config, paths
+from . import config, gpu, paths
 from .log import log
 from .procs import EngineProcess
 
@@ -29,7 +29,7 @@ def _warmup_image():
 PROC = EngineProcess(
     "ditto", "ditto_server.py",
     args_fn=lambda: ["--port", str(_cfg().get("port", 8902)), "--decoder", str(_cfg().get("decoder", "auto")),
-                     "--warmup", _warmup_image()],
+                     "--warmup", _warmup_image()] + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_cfg().get("port", 8902)),
     start_timeout=1800,  # first start builds the TensorRT engine
 )
@@ -235,6 +235,17 @@ def _half_rate() -> bool:
     h = PROC.health() or {}
     fps = float(h.get("fps") or 0)
     return 0 < fps < 22
+
+
+def prefetch(wav_path: str):
+    """Let the renderer analyse a clip's audio ahead of its render (only does
+    something when the audio analysis runs on the CPU)."""
+    if not PROC.running():
+        return
+    try:
+        httpx.post(PROC.url + "/prefetch", json={"audio_path": wav_path}, timeout=2)
+    except Exception:
+        pass
 
 
 def render(wav_path: str, aid: str, out_path: str) -> dict:

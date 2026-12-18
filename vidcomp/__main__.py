@@ -55,12 +55,23 @@ def main():
             stt.preload()
         except Exception as e:
             log.error(f"speech recognition failed to load: {e}")
-        from . import characters, tts
+        from . import characters, gpu, llm, tts
         if any(c.get("tts_engine") == "kokoro" for c in characters.all()):
             try:
                 tts.get("kokoro").preload(tts.engine_cfg("kokoro"))
             except Exception as e:
                 log.error(f"Kokoro failed to load: {e}")
+        if gpu.saver():
+            log.info("GPU memory saver on (the language model runs on this computer): Kokoro and the avatar's "
+                     "audio analysis use the processor")
+        # load the language model last, once the avatar renderer holds its GPU memory
+        deadline = time.time() + 1800
+        while time.time() < deadline:
+            s = avatars.status()
+            if s.get("ready") or s.get("error"):
+                break
+            time.sleep(2)
+        llm.prepare()
 
     threading.Thread(target=preload, daemon=True).start()
 

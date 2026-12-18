@@ -9,6 +9,7 @@ Endpoints
   POST /render   JSON          {audio_path, image_path, out_path, head_motion?,
                                 sampling_timesteps?, half_rate?, mux_audio?}
                                -> {ok, frames, seconds, fps}
+  POST /prefetch {audio_path}  -> analyse the audio now (CPU), for a /render soon
   POST /idle     JSON          {image_path, out_path, seconds?, head_motion?}
                                -> {ok, frames, seconds}
   POST /prepare  JSON          {image_path}  register the avatar ahead of time
@@ -27,7 +28,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 
-import compat  # noqa: E402,F401  (must come before any upstream import)
+import compat  # noqa: E402  (must come before any upstream import)
 import accel  # noqa: E402
 
 import imageio_ffmpeg  # noqa: E402
@@ -149,8 +150,12 @@ class Ditto:
         self.fps = 0.0
         log(f"model loaded in {time.time() - t0:.1f}s (decoder: {self.decoder})")
 
+    def features(self, audio16k):
+        """HuBERT audio features. Thread-safe; runs outside the render lock."""
+        return self.sdk.wav2feat.wav2feat(audio16k)
+
     def _run(self, image_path, out_path, audio16k, mux_audio_path=None, head_motion=1.0,
-             sampling_timesteps=50, half_rate=False, fade_in=3, fade_out=8, max_size=1024):
+             sampling_timesteps=50, half_rate=False, fade_in=3, fade_out=8, max_size=1024, feat=None):
         n_frames = int(np.ceil(len(audio16k) / SR * FPS))
         _SINK.cfg = {"out": out_path, "audio": mux_audio_path}
         t0 = time.time()
@@ -166,21 +171,28 @@ class Ditto:
             fade_out_keys=("exp", "pitch", "yaw", "roll", "t"),
         )
         self.sdk.setup_Nd(N_d=n_frames, fade_in=fade_in, fade_out=fade_out, ctrl_info={})
-        feat = self.sdk.wav2feat.wav2feat(audio16k)
+        t_feat = time.time()
+        if feat is None:
+            feat = self.features(audio16k)
+        t_feat = time.time() - t_feat
         self.sdk.audio2motion_queue.put(feat)
         self.sdk.close()
         dt = time.time() - t0
         frames = getattr(self.sdk.writer, "frames", n_frames)
-        fps = frames / dt if dt > 0 else 0.0
+        # speed of the GPU part: audio analysis can be prefetched on the CPU (see /prefetch)
+        fps = frames / (dt - t_feat) if dt - t_feat > 0 else 0.0
         if frames > 50 and not half_rate:
             self.fps = fps if self.fps == 0 else 0.7 * self.fps + 0.3 * fps
         return {"ok": True, "frames": frames, "seconds": round(dt, 2), "fps": round(fps, 1)}
 
     def render(self, audio_path, image_path, out_path, mux_audio=True, **kw):
-        audio, _ = librosa.load(audio_path, sr=SR)
-        audio = audio.astype(np.float32)
+        pre = PREFETCH.take(audio_path)
+        if pre is not None:
+            audio, feat = pre.result()
+        else:
+            audio, feat = _load_audio(audio_path), None
         with self.lock:
-            return self._run(image_path, out_path, audio, audio_path if mux_audio else None, **kw)
+            return self._run(image_path, out_path, audio, audio_path if mux_audio else None, feat=feat, **kw)
 
     def idle(self, image_path, out_path, seconds=8.0, head_motion=1.0):
         # A soft breathing murmur drives gentle, closed-mouth idle motion.
@@ -198,6 +210,41 @@ class Ditto:
             return self._run(image_path, os.path.join(tempfile.gettempdir(), "vidcomp_ditto_prepare.mp4"),
                              np.zeros(SR // 2, dtype=np.float32), None)
 
+
+def _load_audio(path):
+    audio, _ = librosa.load(path, sr=SR)
+    return audio.astype(np.float32)
+
+
+class Prefetch:
+    """With the audio analysis on the CPU (--audio-cpu), the next clip's audio
+    is analysed while the current clip renders on the GPU, so the CPU work does
+    not add to the render time. Keyed by the audio file path."""
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="prefetch")
+        self.jobs = {}
+        self.lock = threading.Lock()
+        self.enabled = False
+
+    def submit(self, ditto, path):
+        if not self.enabled:
+            return False
+        with self.lock:
+            if path in self.jobs:
+                return True
+            self.jobs[path] = self.pool.submit(lambda: (lambda a: (a, ditto.features(a)))(_load_audio(path)))
+            while len(self.jobs) > 8:                       # forget jobs nobody rendered
+                self.jobs.pop(next(iter(self.jobs)))
+        return True
+
+    def take(self, path):
+        with self.lock:
+            return self.jobs.pop(path, None)
+
+
+PREFETCH = Prefetch()
 
 # ---------------------------------------------------------------------------
 
@@ -224,6 +271,10 @@ class IdleReq(BaseModel):
 
 class PrepareReq(BaseModel):
     image_path: str
+
+
+class PrefetchReq(BaseModel):
+    audio_path: str
 
 
 def _need():
@@ -254,6 +305,14 @@ def render(req: RenderReq):
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
+
+
+@app.post("/prefetch")
+def prefetch(req: PrefetchReq):
+    d = STATE["ditto"]
+    if d is None or not os.path.isfile(req.audio_path):
+        return {"ok": False}
+    return {"ok": PREFETCH.submit(d, req.audio_path)}
 
 
 @app.post("/idle")
@@ -301,7 +360,13 @@ def main():
     ap.add_argument("--trt-cache", default=os.path.join(HERE, "trt_cache"))
     ap.add_argument("--warmup", default="", help="avatar image to warm up with")
     ap.add_argument("--selftest", action="store_true", help="load, render one clip, exit")
+    ap.add_argument("--audio-cpu", action="store_true",
+                    help="run the audio analysis (HuBERT) on the CPU: ~1.4 GB less GPU memory, a bit slower")
     args = ap.parse_args()
+    if args.audio_cpu:
+        compat._CPU_ONLY += ("hubert",)
+        PREFETCH.enabled = True
+        log("GPU memory saver: audio analysis runs on the processor")
     if args.selftest:
         if not torch.cuda.is_available():
             log("selftest FAILED: no CUDA GPU visible to PyTorch (NVIDIA driver missing or too old?)")

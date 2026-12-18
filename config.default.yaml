@@ -16,25 +16,46 @@ llm:
   active: LM Studio
   tools: true            # web search, weather, memory... (turned off automatically if the server rejects tools)
   history_turns: 16
+  preload: true          # Ollama: load the model at start, after the avatar renderer
   presets:
+    # think: "off" | "on" | "auto" (the model's default). Thinking models are
+    #   much slower to answer and can spend the whole reply budget thinking.
+    # context, keep_alive: Ollama only. context = tokens the model can see; each
+    #   doubling costs GPU memory. keep_alive = how long the model stays loaded.
     - name: LM Studio
       base_url: http://localhost:1234/v1
       api_key: ""
       model: ""          # empty = first model the server lists
       temperature: 0.7
       max_tokens: 1024
+      think: "off"
     - name: Ollama
       base_url: http://localhost:11434/v1
       api_key: ""
       model: ""
       temperature: 0.7
       max_tokens: 1024
+      think: "off"
+      context: 8192
+      keep_alive: 30m
     - name: OpenAI
       base_url: https://api.openai.com/v1
       api_key: ""
       model: gpt-4o-mini
       temperature: 0.7
       max_tokens: 1024
+      think: auto
+
+vision:
+  max_side: 1280         # shared pictures are scaled down to this size (pixels, long side)
+  history_turns: 2       # how many earlier turns' pictures the model still sees
+  max_text_chars: 8000   # dropped text files are cut to this length (8000 = about 2000 tokens)
+
+gpu:
+  # Leave GPU memory for a language model running on this computer: Kokoro and
+  # the avatar's audio analysis run on the processor, OmniVoice unloads after
+  # 2 idle minutes. Saves about 2 GB; the first words come about a second later.
+  save_memory: auto      # auto (on when the language model runs on this PC) | "on" | "off"
 
 stt:
   engine: whisper        # whisper (local) | openai (any OpenAI-compatible /audio/transcriptions)
