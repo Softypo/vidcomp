@@ -1,0 +1,219 @@
+"""One conversation turn: speech -> text -> LLM (streamed) -> sentences -> TTS
+-> avatar clips, all overlapping.
+
+Chunking adapts to the renderer: the first sentence is voiced and rendered on
+its own so the avatar starts talking quickly; while a clip renders, the next
+sentences pile up and become one larger chunk, so the renderer is never idle
+and the number of clip seams stays low.
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import uuid
+
+from . import avatars, characters, config, history, llm, memory, paths, stt
+from . import tts as tts_mod
+from .log import log
+
+TURNS: dict[str, "Turn"] = {}
+_SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Turn:
+    def __init__(self, character_id: str, video: bool):
+        self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.dir = os.path.join(paths.TURNS, self.id)
+        os.makedirs(self.dir, exist_ok=True)
+        self.character = characters.get(character_id)
+        self.video = video
+        self.events: list[dict] = []
+        self.cv = threading.Condition()
+        self.done = False
+        self.cancelled = False
+        self.user_text = ""
+        self.assistant_text = ""
+        self.clips: list[dict] = []
+        self.created = time.time()
+
+    def url(self, name: str) -> str:
+        return f"/data/turns/{self.id}/{name}"
+
+    def emit(self, type_: str, **kw):
+        with self.cv:
+            ev = {"seq": len(self.events), "type": type_, **kw}
+            self.events.append(ev)
+            self.cv.notify_all()
+
+    def check(self):
+        if self.cancelled:
+            raise Cancelled()
+
+
+def start(character_id: str, text: str = "", audio_path: str = "", video: bool = True) -> Turn:
+    t = Turn(character_id, video)
+    TURNS[t.id] = t
+    for tid in [k for k, v in TURNS.items() if time.time() - v.created > 3600]:
+        TURNS.pop(tid, None)
+    threading.Thread(target=_run, args=(t, text, audio_path), daemon=True).start()
+    return t
+
+
+def _run(t: Turn, text: str, audio_path: str):
+    try:
+        if audio_path:
+            t.emit("status", phase="listening")
+            text = stt.transcribe(audio_path)
+            if not text:
+                t.emit("error", message="I didn't catch that. Try again?")
+                return
+        t.user_text = text.strip()
+        t.emit("user", text=t.user_text)
+        _respond(t)
+    except Cancelled:
+        t.emit("cancelled")
+    except Exception as e:
+        log.exception("turn failed")
+        t.emit("error", message=str(e) or type(e).__name__)
+    finally:
+        if audio_path:
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
+        if t.user_text and t.assistant_text:
+            history.append(t.character["id"], {
+                "id": t.id, "t": int(t.created), "user": t.user_text, "assistant": t.assistant_text.strip(),
+                "clips": t.clips})
+        with t.cv:
+            t.done = True
+            t.events.append({"seq": len(t.events), "type": "done"})
+            t.cv.notify_all()
+
+
+def _respond(t: Turn):
+    c = t.character
+    engine = c.get("tts_engine") or "edge_tts"
+    voice = c.get("voice") or ""
+    speed = c.get("speed")
+    max_chars = int(config.section("tts", "max_chunk_chars", default=240) or 240)
+    want_video = t.video
+
+    sentences: list[str] = []
+    state = {"llm_done": False, "tts_done": False}
+    cv = threading.Condition()
+    render_q: list[dict] = []
+
+    # ---- TTS worker -------------------------------------------------------
+    def tts_worker():
+        idx = 0
+        try:
+            while True:
+                with cv:
+                    while not t.cancelled and not (
+                            (sentences and (not want_video or not render_q)) or (state["llm_done"] and not sentences)):
+                        cv.wait(0.25)
+                    t.check()
+                    if not sentences and state["llm_done"]:
+                        return
+                    chunk = sentences.pop(0)
+                    # the first chunk stays short so the face starts talking quickly
+                    limit = max_chars if idx else min(max_chars, 60)
+                    while sentences and len(chunk) + 1 + len(sentences[0]) <= limit:
+                        chunk += " " + sentences.pop(0)
+                spoken = llm.clean_for_speech(chunk)
+                if not re.search(r"\w", spoken):
+                    continue
+                wav = os.path.join(t.dir, f"a_{idx}.wav")
+                try:
+                    _, dur = tts_mod.synthesize(spoken, engine, voice=voice, speed=speed, out_path=wav)
+                except Exception as e:
+                    log.error(f"TTS failed: {e}")
+                    t.emit("tts_error", i=idx, text=spoken, message=str(e))
+                    idx += 1
+                    continue
+                clip = {"i": idx, "text": spoken, "audio": t.url(f"a_{idx}.wav"), "duration": round(dur, 2)}
+                t.clips.append(clip)
+                t.emit("audio", **clip)
+                if want_video:
+                    with cv:
+                        render_q.append({"i": idx, "wav": wav})
+                        cv.notify_all()
+                idx += 1
+        except Cancelled:
+            pass
+        finally:
+            with cv:
+                state["tts_done"] = True
+                cv.notify_all()
+
+    # ---- avatar worker ----------------------------------------------------
+    def render_worker():
+        while True:
+            with cv:
+                while not render_q and not state["tts_done"] and not t.cancelled:
+                    cv.wait(0.25)
+                if t.cancelled or (not render_q and state["tts_done"]):
+                    return
+                # take the job now: the TTS worker may voice the next chunk while this renders
+                job = render_q.pop(0)
+                cv.notify_all()
+            out = os.path.join(t.dir, f"v_{job['i']}.mp4")
+            try:
+                r = avatars.render(job["wav"], c.get("avatar") or "default", out)
+                url = t.url(f"v_{job['i']}.mp4")
+                for clip in t.clips:
+                    if clip["i"] == job["i"]:
+                        clip["video"] = url
+                t.emit("video", i=job["i"], url=url, fps=r.get("fps"))
+            except Exception as e:
+                log.error(f"avatar render failed: {e}")
+                t.emit("video_error", i=job["i"], message=str(e))
+
+    workers = [threading.Thread(target=tts_worker, daemon=True)]
+    if want_video:
+        workers.append(threading.Thread(target=render_worker, daemon=True))
+    for w in workers:
+        w.start()
+
+    # ---- LLM (this thread) ------------------------------------------------
+    buf = {"text": ""}
+
+    def on_text(piece: str):
+        t.check()
+        t.assistant_text += piece
+        t.emit("text", delta=piece)
+        buf["text"] += piece
+        parts = _SENT_END.split(buf["text"])
+        if len(parts) > 1:
+            done_parts, buf["text"] = parts[:-1], parts[-1]
+            with cv:
+                sentences.extend(p.strip() for p in done_parts if p and p.strip())
+                cv.notify_all()
+
+    def on_tool(name, args, result):
+        t.emit("tool", name=name, args=args)
+
+    t.emit("status", phase="thinking")
+    msgs = [{"role": "system", "content": characters.system_prompt(c) + memory.prompt_block(c["id"])}]
+    msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16))
+    msgs.append({"role": "user", "content": t.user_text})
+    try:
+        llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool)
+    finally:
+        with cv:
+            if buf["text"].strip():
+                sentences.append(buf["text"].strip())
+            state["llm_done"] = True
+            cv.notify_all()
+    if not t.assistant_text.strip():
+        t.emit("error", message="The language model returned an empty reply.")
+    for w in workers:
+        w.join()
+    t.check()

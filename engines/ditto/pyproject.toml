@@ -1,0 +1,48 @@
+[project]
+name = "vidcomp-ditto"
+version = "0.1.0"
+description = "DITTO talking-head avatar server (PyTorch backend, no TensorRT)"
+requires-python = "==3.12.*"
+dependencies = [
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+  "numpy>=2.0,<2.3",
+  "opencv-python-headless==4.10.0.84",
+  "librosa==0.10.2.post1",
+  "numba==0.60.0",
+  "soundfile==0.13.1",
+  "scikit-image==0.25.0",
+  "scipy==1.15.0",
+  "onnxruntime-gpu==1.22.0",
+  "imageio==2.36.1",
+  "imageio-ffmpeg==0.6.0",
+  "mediapipe",
+  "einops",
+  "filetype",
+  "tqdm",
+  "fastapi",
+  "uvicorn",
+  "python-multipart",
+  "huggingface-hub",
+  # TensorRT runtime for the decoder (onnxruntime TensorRT EP); pip only, no SDK
+  "tensorrt-cu12-libs==10.9.0.34",
+  "onnx",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+tensorrt-cu12-libs = { index = "nvidia" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+explicit = true

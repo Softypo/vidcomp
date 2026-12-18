@@ -1,0 +1,40 @@
+# Third-party components
+
+vidcomp does not ship these components. The installer downloads them from their official sources (PyPI, the
+PyTorch and NVIDIA package indexes, Hugging Face and GitHub), and each keeps its own license.
+
+## Models
+
+| Model | Source | License |
+|---|---|---|
+| DITTO talking-head (code and weights) | [antgroup/ditto-talkinghead](https://github.com/antgroup/ditto-talkinghead), [digital-avatar/ditto-talkinghead](https://huggingface.co/digital-avatar/ditto-talkinghead) | Apache-2.0. The default avatar image comes from its examples |
+| Whisper large-v3-turbo (CTranslate2 conversion) | [mobiuslabsgmbh/faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) | MIT |
+| Kokoro-82M | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache-2.0 |
+| OmniVoice (optional) | [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) | Code Apache-2.0; **model weights CC BY-NC 4.0 (non-commercial use only)** |
+
+## Main libraries
+
+| Library | License |
+|---|---|
+| PyTorch, torchvision, torchaudio | BSD-3-Clause |
+| NVIDIA CUDA runtime libraries (bundled in PyTorch wheels) | NVIDIA EULA |
+| NVIDIA TensorRT (tensorrt-cu12-libs) | NVIDIA TensorRT license (proprietary, free to use) |
+| ONNX Runtime GPU | MIT |
+| faster-whisper, CTranslate2 | MIT |
+| kokoro, misaki | Apache-2.0 |
+| omnivoice, transformers | Apache-2.0 |
+| MediaPipe | Apache-2.0 |
+| edge-tts | LGPL-3.0 / MIT |
+| ddgs | MIT |
+| FastAPI, Uvicorn, httpx | MIT / BSD-3-Clause |
+| librosa | ISC |
+| imageio-ffmpeg (includes an ffmpeg build) | BSD-2-Clause (ffmpeg: LGPL/GPL) |
+| Pillow | MIT-CMU |
+| truststore | MIT |
+| uv | MIT / Apache-2.0 |
+
+## Cloud services
+
+The cloud voice and model services (Azure AI Speech, Microsoft Edge read-aloud, OpenAI, ElevenLabs, Fish Audio,
+Cartesia, MiniMax and others) are subject to their providers' terms. Microsoft Edge read-aloud is an
+unofficial interface, and its availability is not guaranteed.

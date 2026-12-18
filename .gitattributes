@@ -1,0 +1,22 @@
+# Keep Windows line endings for scripts that cmd.exe and Windows PowerShell
+# run, also in GitHub's "Download ZIP" archives and on non-Windows clones.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# Everything else: normalize to LF in the repository.
+*.py    text eol=lf
+*.js    text eol=lf
+*.html  text eol=lf
+*.css   text eol=lf
+*.md    text eol=lf
+*.toml  text eol=lf
+*.yaml  text eol=lf
+*.lock  text eol=lf -diff linguist-generated
+*.svg   text eol=lf
+
+# Binary files
+*.png   binary
+*.ico   binary
+*.wav   binary
+*.mp4   binary

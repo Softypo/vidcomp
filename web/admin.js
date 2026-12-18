@@ -1,0 +1,522 @@
+// vidcomp settings page
+"use strict";
+
+const main = document.getElementById("main");
+let S = null;              // settings (secrets masked)
+let ENGINES = [];          // TTS engine descriptors
+let timer = null;
+
+// ----------------------------------------------------------------- helpers
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "html") el.innerHTML = v;
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = !!v;
+    else if (k === "muted") { el.muted = true; el.setAttribute("muted", ""); }
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+function toast(msg, bad) {
+  const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg);
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), bad ? 7000 : 2500);
+}
+
+async function api(path, opts = {}) {
+  if (opts.json !== undefined) {
+    opts.body = JSON.stringify(opts.json);
+    opts.headers = { "Content-Type": "application/json" };
+    opts.method = opts.method || "POST";
+    delete opts.json;
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "/login?next=/admin"; throw new Error("login required"); }
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.detail) || (data && data.error) || r.statusText);
+  return data;
+}
+
+async function busy(btn, fn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = label + "...";
+  try { return await fn(); }
+  catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+async function saveSettings(msg = "Saved") {
+  S = await api("/api/settings", { json: S });
+  toast(msg);
+}
+
+function field(label, input, help) {
+  return h("div", { class: "field" }, h("label", {}, label), input, help ? h("div", { class: "help" }, help) : null);
+}
+
+function text(obj, key, attrs = {}) {
+  return h("input", { type: attrs.type || "text", value: obj[key] ?? "", placeholder: attrs.placeholder,
+    oninput: (e) => { obj[key] = attrs.type === "number" ? Number(e.target.value) : e.target.value; } });
+}
+
+function select(obj, key, options, onchange) {
+  const s = h("select", { onchange: (e) => { obj[key] = e.target.value; onchange && onchange(e.target.value); } },
+    options.map((o) => {
+      const [v, l] = Array.isArray(o) ? o : [o, o];
+      return h("option", { value: v, selected: String(obj[key] ?? "") === String(v) }, l);
+    }));
+  return s;
+}
+
+function range(obj, key, min, max, step, fmt = (v) => v, def = min, empty = null) {
+  const val = h("span", { class: "rangeval" }, obj[key] == null ? (empty ?? fmt(def)) : fmt(obj[key]));
+  const inp = h("input", { type: "range", min, max, step, value: obj[key] ?? def,
+    oninput: (e) => { obj[key] = Number(e.target.value); val.textContent = fmt(obj[key]); } });
+  return [val, inp];
+}
+
+function checkbox(obj, key, label) {
+  return h("label", { class: "check" }, h("input", { type: "checkbox", checked: obj[key], onchange: (e) => { obj[key] = e.target.checked; } }), label);
+}
+
+function play(url) { new Audio(url).play().catch((e) => toast(e.message, true)); }
+
+async function voicePicker(engine, obj, key) {
+  const wrap = h("div", { class: "row" });
+  const sel = h("select", { onchange: (e) => { obj[key] = e.target.value; } });
+  const custom = h("input", { type: "text", value: obj[key] ?? "", placeholder: "voice id", oninput: (e) => { obj[key] = e.target.value; } });
+  const refresh = h("button", { class: "icon", title: "Reload the voice list", onclick: () => load(1) }, "\u21bb");
+  wrap.append(sel, refresh);
+  async function load(force = 0) {
+    sel.innerHTML = ""; sel.append(h("option", {}, "loading voices..."));
+    try {
+      const vs = await api(`/api/tts/voices?engine=${engine}&refresh=${force}`);
+      sel.innerHTML = "";
+      if (!vs.length) { wrap.replaceChildren(custom); return; }
+      const cur = obj[key] ?? "";
+      if (cur && !vs.some((v) => v.id === cur)) sel.append(h("option", { value: cur, selected: true }, cur + " (current)"));
+      for (const v of vs) sel.append(h("option", { value: v.id, selected: v.id === cur }, v.name + (v.lang && !v.name.includes(v.lang) ? `  (${v.lang})` : "")));
+      if (!cur && vs.length) obj[key] = sel.value;
+    } catch (e) {
+      wrap.replaceChildren(custom, h("div", { class: "help" }, "Could not list voices: " + e.message));
+    }
+  }
+  load();
+  return wrap;
+}
+
+// -------------------------------------------------------------------- tabs
+
+const TABS = {
+  async status() {
+    const box = h("div");
+    main.replaceChildren(h("h1", {}, "Status"), h("p", { class: "lead" }, "What is running, and its health."), box);
+    const draw = async () => {
+      let s;
+      try { s = await api("/api/status"); } catch (e) { return; }
+      const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
+      const a = s.avatar, o = s.omnivoice, g = s.gpu;
+      const omniInstall = o.install;
+      box.replaceChildren(
+        h("div", { class: "grid" },
+          h("div", { class: "card" }, h("h3", {}, "Graphics card"),
+            g ? [h("div", { class: "stat" }, h("span", {}, g.name)),
+                 h("div", { class: "stat" }, h("span", { class: "muted" }, "Memory"), h("span", {}, `${(g.used_mb / 1024).toFixed(1)} / ${(g.total_mb / 1024).toFixed(1)} GB`)),
+                 h("div", { class: "meter" }, h("div", { style: `width:${(100 * g.used_mb / g.total_mb).toFixed(0)}%` })),
+                 h("div", { class: "stat" }, h("span", { class: "muted" }, "Load"), h("span", {}, g.util + "%")),
+                 h("div", { class: "stat" }, h("span", { class: "muted" }, "Driver"), h("span", {}, g.driver))]
+              : h("p", { class: "muted" }, "nvidia-smi not found.")),
+          h("div", { class: "card" }, h("h3", {}, "Avatar renderer (DITTO)"),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "State"),
+              a.ready ? pill(true, "ready") : a.error ? pill(false, "", "error") : a.running ? pill(false, "", "loading", true) : pill(false, "", "stopped", true)),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Decoder"), h("span", {}, a.decoder || "-")),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Speed"), h("span", {}, a.fps ? `${a.fps.toFixed(1)} frames/s (real time = 25)` + ((S.avatar.half_rate === "auto" && a.fps < 22) || S.avatar.half_rate === "on" ? " \u00b7 half frame rate on" : "") : "-")),
+            a.error ? h("p", { class: "small", style: "color:var(--bad)" }, a.error) : null,
+            h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/ditto/restart", { method: "POST" })) }, "Restart"))),
+          h("div", { class: "card" }, h("h3", {}, "Speech recognition"),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Engine"), h("span", {}, s.stt.engine)),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Model"), s.stt.engine === "whisper" ? (s.stt.loaded ? pill(true, s.stt.model) : pill(false, "", "loading", true)) : h("span", {}, "remote"))),
+          h("div", { class: "card" }, h("h3", {}, "OmniVoice (voice cloning)"),
+            o.installed
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), o.ready ? pill(true, "loaded") : o.running ? pill(false, "", "loading", true) : h("span", { class: "muted" }, "starts when used")),
+                 o.error ? h("p", { class: "small", style: "color:var(--bad)" }, o.error) : null,
+                 h("div", { class: "actions" },
+                   o.running ? h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/omnivoice/stop", { method: "POST" })) }, "Unload (free GPU memory)")
+                     : h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/omnivoice/restart", { method: "POST" })) }, "Load now"))]
+              : [h("p", { class: "muted small" }, "Optional. Clone a voice from a short recording, or design one from a description. Downloads about 6 GB. The model is for non-commercial use only (CC BY-NC 4.0)."),
+                 omniInstall && omniInstall.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
+                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/omnivoice/install", { method: "POST" })) },
+                     omniInstall && omniInstall.state === "failed" ? "Retry install" : "Install OmniVoice"))],
+            omniInstall && omniInstall.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, omniInstall.log.slice(-8).join("\n")) : null)),
+        h("h2", {}, "Log"),
+        h("div", { class: "logbox", id: "logbox" }, s.logs.map((l) => h("div", { class: l.level }, `${l.t}  ${l.msg}`))),
+        h("p", { class: "muted small" }, "Full logs are in the data\\logs folder."),
+      );
+      const lb = document.getElementById("logbox");
+      lb.scrollTop = lb.scrollHeight;
+    };
+    await draw();
+    timer = setInterval(draw, 3000);
+  },
+
+  // ---------------------------------------------------------------------
+  async characters() {
+    const [chars, avatars] = await Promise.all([api("/api/characters"), api("/api/avatars")]);
+    const presets = (S.llm.presets || []).map((p) => p.name);
+    const list = h("div");
+    main.replaceChildren(
+      h("h1", {}, "Characters"),
+      h("p", { class: "lead" }, "A character combines a face, a voice, a personality and a language model. Pick one on the talk page."),
+      list,
+      h("button", { class: "primary", onclick: () => edit({ id: "", name: "New character", avatar: avatars[0]?.id || "default", tts_engine: "edge_tts", voice: "", llm: "", personality: "" }) }, "+ New character"));
+
+    for (const c of chars) {
+      const av = avatars.find((a) => a.id === c.avatar);
+      const eng = ENGINES.find((e) => e.name === c.tts_engine);
+      list.append(h("div", { class: "card row" },
+        av ? h("img", { src: av.image_url, style: "width:56px;height:56px;border-radius:8px;object-fit:cover" }) : null,
+        h("div", { class: "grow" }, h("h3", {}, c.name), h("div", { class: "muted small" }, `${eng ? eng.label : c.tts_engine} \u00b7 ${c.voice || "default voice"} \u00b7 ${c.llm || "default model"}`)),
+        h("button", { onclick: () => edit(c) }, "Edit")));
+    }
+
+    async function edit(c) {
+      c = JSON.parse(JSON.stringify(c));
+      const voiceSlot = h("div");
+      const drawVoice = async () => {
+        voiceSlot.replaceChildren(field("Voice", await voicePicker(c.tts_engine, c, "voice"),
+          ENGINES.find((e) => e.name === c.tts_engine)?.available === false ? ENGINES.find((e) => e.name === c.tts_engine).reason : null));
+      };
+      const avatarSel = h("div", { class: "row wrap" }, avatars.map((a) => {
+        const img = h("img", { src: a.image_url, title: a.name, style: `width:64px;height:64px;border-radius:8px;object-fit:cover;cursor:pointer;border:2px solid ${a.id === c.avatar ? "var(--accent)" : "transparent"}`,
+          onclick: () => { c.avatar = a.id; avatarSel.querySelectorAll("img").forEach((i) => { i.style.borderColor = "transparent"; }); img.style.borderColor = "var(--accent)"; } });
+        return img;
+      }));
+      const testText = { t: "Hi! I'm " + c.name + ". It's nice to meet you." };
+      main.replaceChildren(
+        h("h1", {}, c.id ? `Edit ${c.name}` : "New character"),
+        h("div", { class: "card" },
+          h("div", { class: "form" },
+            field("Name", text(c, "name")),
+            field("Language model", select(c, "llm", [["", `Default (${S.llm.active})`], ...presets.map((p) => [p, p])])),
+            h("div", { class: "field full" }, h("label", {}, "Face"), avatarSel, h("div", { class: "help" }, h("a", { href: "#avatars" }, "Add or manage avatars"))),
+            field("Voice engine", select(c, "tts_engine", ENGINES.map((e) => [e.name, e.label + (e.available ? "" : " (needs setup)")]), () => { c.voice = ""; drawVoice(); })),
+            voiceSlot,
+            field("Speaking speed", range(c, "speed", 0.7, 1.4, 0.05, (v) => v.toFixed(2) + "x", 1.0, "default"), "Leave untouched to use the global speed."),
+            h("div", { class: "field full" }, h("label", {}, "Personality and instructions"),
+              h("textarea", { rows: 10, value: c.personality || "", oninput: (e) => { c.personality = e.target.value; } }),
+              h("div", { class: "help" }, "{name} is replaced by the character's name. Keep the rule about no markdown/emojis: everything is spoken aloud."))),
+          h("div", { class: "actions" },
+            h("button", { class: "primary", onclick: async (e) => busy(e.target, async () => { await api("/api/characters", { json: c }); toast("Saved"); TABS.characters(); }) }, "Save"),
+            h("button", { onclick: () => TABS.characters() }, "Cancel"),
+            h("span", { class: "grow" }),
+            h("input", { type: "text", value: testText.t, style: "max-width:300px", oninput: (e) => { testText.t = e.target.value; } }),
+            h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/tts/test", { json: { engine: c.tts_engine, voice: c.voice, text: testText.t, speed: c.speed } }); play(r.url); }) }, "Test voice"),
+            c.id ? h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${c.name}?`)) { await api(`/api/characters/${c.id}`, { method: "DELETE" }); TABS.characters(); } } }, "Delete") : null)));
+      drawVoice();
+    }
+  },
+
+  // ---------------------------------------------------------------------
+  async avatars() {
+    const list = h("div", { class: "grid" });
+    const av = S.avatar;
+    const up = { name: "", head_motion: 1.0 };
+    const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
+    main.replaceChildren(
+      h("h1", {}, "Avatars"),
+      h("p", { class: "lead" }, "Any portrait photo or drawing with a clearly visible face, looking roughly at the camera. Each avatar gets a short idle loop rendered once."),
+      h("div", { class: "card" }, h("h3", {}, "Add an avatar"),
+        h("div", { class: "form" }, field("Image", file), field("Name", text(up, "name", { placeholder: "e.g. Ava" })),
+          field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), "0 = still, 1 = natural, 2 = lively")),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
+          if (!file.files[0]) throw new Error("choose an image");
+          const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion);
+          await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
+        }) }, "Upload"))),
+      list,
+      h("h2", {}, "Renderer settings"),
+      h("div", { class: "card" },
+        h("div", { class: "form" },
+          field("Quality steps", range(av, "sampling_timesteps", 10, 50, 5), "Motion quality. Fewer steps render faster; 50 is best."),
+          field("Half frame rate", select(av, "half_rate", [["auto", "Automatic (when the GPU is too slow for real time)"], ["off", "Off (smoothest)"], ["on", "On (about 2x faster)"]])),
+          field("Decoder", select(av, "decoder", [["auto", "Automatic (TensorRT if possible)"], ["tensorrt", "TensorRT (fastest)"], ["pytorch", "PyTorch (no build step)"]]), "Changing it restarts the renderer."),
+          field("Idle loop length (s)", text(av, "idle_seconds", { type: "number" }))),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))));
+
+    const draw = async () => {
+      const items = await api("/api/avatars");
+      list.replaceChildren(...items.map((a) => {
+        const m = { name: a.name, head_motion: a.head_motion };
+        return h("div", { class: "card avatar-card" },
+          a.idle_url ? h("video", { src: a.idle_url, muted: true, loop: true, autoplay: true, playsinline: true, poster: a.image_url }) : h("img", { src: a.image_url }),
+          h("div", { class: "row", style: "margin-top:10px" }, h("strong", { class: "grow" }, a.name),
+            h("span", { class: "pill " + (a.idle_status === "ready" ? "ok" : a.idle_status === "error" ? "bad" : "warn") }, a.idle_status === "ready" ? "ready" : a.idle_status === "error" ? "idle failed" : "rendering idle...")),
+          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
+          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement"), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
+          h("div", { class: "actions" },
+            h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
+            h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
+            h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${a.name}?`)) { await api(`/api/avatars/${a.id}`, { method: "DELETE" }); draw(); } } }, "Delete")));
+      }));
+      return items.some((a) => a.idle_status !== "ready" && a.idle_status !== "error");
+    };
+    const pending = await draw();
+    if (pending) timer = setInterval(async () => { if (!(await draw())) clearInterval(timer); }, 4000);
+  },
+
+  // ---------------------------------------------------------------------
+  async tts() {
+    ENGINES = await api("/api/tts/engines");
+    const g = S.tts;
+    const list = h("div", { class: "engine-list" });
+    main.replaceChildren(
+      h("h1", {}, "Voice engines"),
+      h("p", { class: "lead" }, "Local engines run on this computer; cloud engines need an account and internet. Each character picks its engine and voice."),
+      h("div", { class: "card" }, h("div", { class: "form" },
+        field("Global speaking speed", range(g, "speed", 0.7, 1.4, 0.05, (v) => v.toFixed(2) + "x")),
+        field("Sentence grouping (characters)", text(g, "max_chunk_chars", { type: "number" }), "How much text is voiced and animated in one piece. Larger = fewer seams, slower start.")),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))),
+      list);
+
+    for (const e of ENGINES) {
+      const cfg = S.tts.engines[e.name] = S.tts.engines[e.name] || {};
+      const body = h("div", { class: "hidden" });
+      const head = h("div", { class: "engine-head", onclick: () => { body.classList.toggle("hidden"); if (!body.dataset.built) build(); } },
+        h("div", { class: "grow" }, h("h3", {}, e.label, " ", h("span", { class: "pill" }, e.kind)), h("div", { class: "muted small" }, e.description)),
+        h("span", { class: "pill " + (e.available ? "ok" : "warn") }, e.available ? "ready" : e.reason));
+      list.append(h("div", { class: "card" }, head, body));
+
+      async function build() {
+        body.dataset.built = "1";
+        const form = h("div", { class: "form" });
+        for (const f of e.fields) {
+          let inp;
+          if (f.type === "voice") inp = await voicePicker(e.name, cfg, f.key);
+          else if (f.type === "select") inp = select(cfg, f.key, f.options);
+          else if (f.type === "secret") inp = text(cfg, f.key, { type: "password", placeholder: "not set" });
+          else if (f.type === "float" || f.type === "int") inp = f.min != null && f.max != null ? range(cfg, f.key, f.min, f.max, f.step || 1, (v) => v) : text(cfg, f.key, { type: "number" });
+          else if (f.type === "text") inp = h("textarea", { rows: 2, value: cfg[f.key] || "", oninput: (ev) => { cfg[f.key] = ev.target.value; } });
+          else if (f.type === "bool") inp = checkbox(cfg, f.key, f.label);
+          else inp = text(cfg, f.key);
+          form.append(field(f.label, inp, f.help));
+        }
+        const test = { t: "Hello! This is a quick test of this voice." };
+        body.append(h("div", { style: "margin-top:12px" }, e.signup_url ? h("a", { href: e.signup_url, target: "_blank", class: "small" }, "Get an API key \u2197") : null),
+          form,
+          h("div", { class: "actions" },
+            h("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => { await saveSettings(); TABS.tts(); }) }, "Save"),
+            h("span", { class: "grow" }),
+            h("input", { type: "text", value: test.t, style: "max-width:320px", oninput: (ev) => { test.t = ev.target.value; } }),
+            h("button", { onclick: (ev) => busy(ev.target, async () => {
+              await saveSettings("Saved; testing...");
+              const r = await api("/api/tts/test", { json: { engine: e.name, text: test.t } });
+              play(r.url);
+            }) }, "Save & test")));
+      }
+    }
+  },
+
+  // ---------------------------------------------------------------------
+  async voicelab() {
+    const st = await api("/api/status");
+    const list = h("div");
+    const d = { name: "", instruct: "" };
+    const cl = { name: "", transcript: "" };
+    const file = h("input", { type: "file", accept: "audio/*" });
+    let recorded = null;
+    const recBtn = h("button", {}, "Record from microphone");
+    const recInfo = h("span", { class: "muted small" });
+    recBtn.onclick = async () => {
+      if (recBtn.rec) { recBtn.rec.stop(); return; }
+      if (!navigator.mediaDevices?.getUserMedia) return toast("The microphone needs https or localhost.", true);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      const rec = new MediaRecorder(stream);
+      rec.ondataavailable = (ev) => chunks.push(ev.data);
+      rec.onstop = () => { stream.getTracks().forEach((t) => t.stop()); recorded = new Blob(chunks, { type: rec.mimeType }); recBtn.rec = null; recBtn.textContent = "Record again"; recInfo.textContent = "Recorded. "; recInfo.append(h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); new Audio(URL.createObjectURL(recorded)).play(); } }, "Listen")); };
+      rec.start(); recBtn.rec = rec; recBtn.textContent = "Stop recording"; recInfo.textContent = "Recording: read a few natural sentences (5-15 s)...";
+    };
+    const presets = ["female, young adult, low pitch, british accent", "male, middle-aged, deep voice, american accent", "female, elderly, warm, soft", "male, young adult, high pitch, energetic", "female, whisper"];
+
+    main.replaceChildren(
+      h("h1", {}, "Voice lab"),
+      h("p", { class: "lead" }, "Create your own voices with OmniVoice, then pick them for a character (voice engine: OmniVoice). The OmniVoice model is licensed for non-commercial use only."),
+      st.omnivoice.installed ? null : h("div", { class: "card", style: "border-color:#5c4712" }, "OmniVoice is not installed yet. ", h("a", { href: "#status" }, "Install it from the Status page"), " (about 6 GB). You can still create profiles now."),
+      h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(380px,1fr))" },
+        h("div", { class: "card" }, h("h3", {}, "Clone a voice"),
+          h("p", { class: "muted small" }, "5-15 seconds of one person speaking clearly, without music or noise. Only clone voices you have permission to use."),
+          field("Name", text(cl, "name", { placeholder: "e.g. My voice" })),
+          h("div", { class: "field", style: "margin-top:10px" }, h("label", {}, "Recording"), file, h("div", { class: "row", style: "margin-top:6px" }, recBtn, recInfo)),
+          h("div", { style: "margin-top:10px" }, field("What is said in the recording (optional)", h("textarea", { rows: 2, oninput: (ev) => { cl.transcript = ev.target.value; } }), "Left empty, it is transcribed automatically.")),
+          h("div", { class: "actions" }, h("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+            const blob = file.files[0] || recorded;
+            if (!blob) throw new Error("upload or record a sample");
+            const fd = new FormData(); fd.append("name", cl.name || "Cloned voice"); fd.append("kind", "clone"); fd.append("transcript", cl.transcript); fd.append("audio_file", blob, file.files[0]?.name || "recording.webm");
+            await api("/api/voices", { method: "POST", body: fd }); toast("Voice created"); TABS.voicelab();
+          }) }, "Create clone"))),
+        h("div", { class: "card" }, h("h3", {}, "Design a voice"),
+          h("p", { class: "muted small" }, "Describe it with comma-separated attributes: gender, age, pitch, accent, style."),
+          field("Name", text(d, "name", { placeholder: "e.g. Narrator" })),
+          h("div", { style: "margin-top:10px" }, field("Description", (() => { const t = h("input", { type: "text", placeholder: presets[0], oninput: (ev) => { d.instruct = ev.target.value; } }); d._inp = t; return t; })())),
+          h("div", { class: "row wrap", style: "margin-top:6px" }, presets.map((p) => h("a", { href: "#", class: "small pill", onclick: (ev) => { ev.preventDefault(); d.instruct = p; d._inp.value = p; } }, p))),
+          h("div", { class: "actions" }, h("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+            const fd = new FormData(); fd.append("name", d.name || "Designed voice"); fd.append("kind", "design"); fd.append("instruct", d.instruct);
+            await api("/api/voices", { method: "POST", body: fd }); toast("Voice created"); TABS.voicelab();
+          }) }, "Create design")))),
+      h("h2", {}, "Your voices"),
+      list);
+
+    const vs = await api("/api/voices");
+    if (!vs.length) list.append(h("p", { class: "muted" }, "None yet."));
+    list.append(h("table", { class: "list" }, h("tbody", {}, vs.map((v) => h("tr", {},
+      h("td", {}, h("strong", {}, v.name), h("div", { class: "muted small" }, v.kind === "clone" ? `clone \u00b7 "${(v.transcript || "").slice(0, 80)}"` : `design \u00b7 ${v.instruct}`)),
+      h("td", { style: "white-space:nowrap;text-align:right" },
+        v.kind === "clone" ? h("button", { onclick: () => play(`/api/voices/${v.id}/sample`) }, "Original") : null, " ",
+        h("button", { onclick: (ev) => busy(ev.target, async () => { const r = await api("/api/tts/test", { json: { engine: "omnivoice", voice: v.id, text: "Hello! This is how my new voice sounds. Do you like it?" } }); play(r.url); }) }, "Test"), " ",
+        h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${v.name}?`)) { await api(`/api/voices/${v.id}`, { method: "DELETE" }); TABS.voicelab(); } } }, "Delete")))))));
+  },
+
+  // ---------------------------------------------------------------------
+  async llm() {
+    const L = S.llm;
+    const list = h("div");
+    main.replaceChildren(
+      h("h1", {}, "Language model"),
+      h("p", { class: "lead" }, "Any OpenAI-compatible server: LM Studio or Ollama on this computer, or a cloud service (OpenAI, OpenRouter, Groq...)."),
+      h("div", { class: "card" }, h("div", { class: "form" },
+        field("Default model", select(L, "active", L.presets.map((p) => p.name))),
+        field("Remembered turns", text(L, "history_turns", { type: "number" }), "How many previous exchanges the model sees."),
+        h("div", { class: "field" }, h("label", {}, "Tools"), checkbox(L, "tools", "Web search, weather, web pages, memory"), h("div", { class: "help" }, "Turned off automatically if the model does not support tools."))),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))),
+      list,
+      h("button", { onclick: () => { L.presets.push({ name: "New model", base_url: "http://localhost:1234/v1", api_key: "", model: "", temperature: 0.7, max_tokens: 1024 }); TABS.llm(); } }, "+ Add a model"));
+
+    L.presets.forEach((p, i) => {
+      const models = h("datalist", { id: "models" + i });
+      const modelInp = h("input", { type: "text", list: "models" + i, value: p.model || "", placeholder: "empty = first loaded model", oninput: (e) => { p.model = e.target.value; } });
+      list.append(h("div", { class: "card" },
+        h("div", { class: "form" },
+          field("Name", text(p, "name")),
+          field("Base URL", text(p, "base_url"), "LM Studio: http://localhost:1234/v1 \u00b7 Ollama: http://localhost:11434/v1"),
+          field("API key", text(p, "api_key", { type: "password", placeholder: "not needed for local servers" })),
+          field("Model", h("div", { class: "row" }, modelInp, models, h("button", { onclick: (e) => busy(e.target, async () => {
+            const ms = await api("/api/llm/models", { json: p });
+            models.replaceChildren(...ms.map((m) => h("option", { value: m })));
+            toast(`${ms.length} models found; click the model box to choose`);
+            modelInp.focus();
+          }) }, "List"))),
+          field("Creativity (temperature)", range(p, "temperature", 0, 1.5, 0.05, (v) => v.toFixed(2))),
+          field("Max reply length (tokens)", text(p, "max_tokens", { type: "number" }))),
+        h("div", { class: "actions" },
+          h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"),
+          h("button", { onclick: (e) => busy(e.target, async () => { await saveSettings("Saved; testing..."); const r = await api("/api/llm/test", { json: { name: p.name } }); toast("Reply: " + r.reply); }) }, "Save & test"),
+          h("span", { class: "grow" }),
+          L.presets.length > 1 ? h("button", { class: "danger", onclick: async () => { if (!confirm(`Remove ${p.name}?`)) return; L.presets.splice(i, 1); if (L.active === p.name) L.active = L.presets[0].name; await saveSettings("Removed"); TABS.llm(); } }, "Remove") : null)));
+    });
+  },
+
+  // ---------------------------------------------------------------------
+  async stt() {
+    const T = S.stt;
+    T.whisper = T.whisper || {}; T.openai = T.openai || {};
+    const body = h("div");
+    const draw = () => body.replaceChildren(T.engine === "openai"
+      ? h("div", { class: "form" },
+          field("Base URL", text(T.openai, "base_url"), "OpenAI: https://api.openai.com/v1 \u00b7 Groq: https://api.groq.com/openai/v1"),
+          field("API key", text(T.openai, "api_key", { type: "password", placeholder: "not set" })),
+          field("Model", text(T.openai, "model"), "whisper-1, gpt-4o-mini-transcribe, whisper-large-v3-turbo (Groq)..."))
+      : h("div", { class: "form" },
+          field("Model", select(T.whisper, "model", [["large-v3-turbo", "large-v3-turbo (best balance)"], ["large-v3", "large-v3 (most accurate)"], ["distil-large-v3", "distil-large-v3 (English, fast)"], ["medium", "medium"], ["small", "small (fast, less accurate)"], ["base", "base"], ["tiny", "tiny"]]), "Other models download automatically the first time."),
+          field("Run on", select(T.whisper, "device", [["cuda", "Graphics card"], ["cpu", "Processor (slower)"]])),
+          field("Precision", select(T.whisper, "compute_type", [["int8_float16", "int8_float16 (less memory)"], ["float16", "float16"], ["int8", "int8 (CPU)"]]))));
+    main.replaceChildren(
+      h("h1", {}, "Speech recognition"),
+      h("p", { class: "lead" }, "Turns what you say into text. Whisper runs on this computer; a cloud service saves GPU memory."),
+      h("div", { class: "card" },
+        h("div", { class: "form" },
+          field("Engine", select(T, "engine", [["whisper", "Whisper (local)"], ["openai", "OpenAI-compatible service"]], draw)),
+          field("Language", text(T, "language", { placeholder: "automatic" }), "A code like en, es, de; empty detects it automatically.")),
+        h("div", { style: "margin-top:14px" }, body),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))));
+    draw();
+  },
+
+  // ---------------------------------------------------------------------
+  async memory() {
+    const chars = await api("/api/characters");
+    const M = S.memory;
+    const sel = { c: chars[0]?.id };
+    const box = h("div");
+    const draw = async () => {
+      const notes = await api(`/api/memory?character=${encodeURIComponent(sel.c)}`);
+      const add = { t: "" };
+      box.replaceChildren(
+        h("table", { class: "list" }, h("tbody", {}, notes.length ? notes.map((n, i) => h("tr", {},
+          h("td", {}, n.text), h("td", { class: "muted small", style: "white-space:nowrap" }, new Date(n.t * 1000).toLocaleDateString()),
+          h("td", { style: "text-align:right" }, h("button", { class: "danger", onclick: async () => { await api(`/api/memory/${sel.c}/${i}`, { method: "DELETE" }); draw(); } }, "Forget")))) :
+          h("tr", {}, h("td", { class: "muted" }, "Nothing remembered yet. Tell the character something about yourself.")))),
+        h("div", { class: "actions" }, h("input", { type: "text", placeholder: "Add a memory, e.g. The user's name is Sam", style: "max-width:420px", oninput: (e) => { add.t = e.target.value; } }),
+          h("button", { onclick: async () => { if (!add.t.trim()) return; await api(`/api/memory/${sel.c}`, { json: { text: add.t } }); draw(); } }, "Add"),
+          h("span", { class: "grow" }),
+          h("button", { class: "danger", onclick: async () => { if (confirm("Forget everything for this character?")) { await api(`/api/memory/${sel.c}/clear`, { method: "POST" }); draw(); } } }, "Forget all"),
+          h("button", { class: "danger", onclick: async () => { if (confirm("Delete the conversation history for this character?")) { const fd = new FormData(); fd.append("character", sel.c); await api("/api/history/clear", { method: "POST", body: fd }); toast("History cleared"); } } }, "Clear conversation")));
+    };
+    main.replaceChildren(
+      h("h1", {}, "Memory"),
+      h("p", { class: "lead" }, "Facts each character keeps between conversations. The character saves them itself when you share something worth remembering."),
+      h("div", { class: "card" }, h("div", { class: "form" },
+        h("div", { class: "field" }, h("label", {}, "Long-term memory"), checkbox(M, "enabled", "Enabled")),
+        field("Maximum notes per character", text(M, "max_notes", { type: "number" }))),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))),
+      h("div", { class: "card" }, field("Character", select(sel, "c", chars.map((c) => [c.id, c.name]), draw)), h("div", { style: "margin-top:12px" }, box)));
+    draw();
+  },
+
+  // ---------------------------------------------------------------------
+  async security() {
+    const A = S.auth, V = S.server;
+    const pw = { p: "" };
+    main.replaceChildren(
+      h("h1", {}, "Security"),
+      h("p", { class: "lead" }, "Other devices on your network (phone, tablet, laptop) can open vidcomp after signing in. This computer never needs to sign in unless you turn that off."),
+      h("div", { class: "card" }, h("div", { class: "form" },
+        field("Username", text(A, "username")),
+        field("New password", h("input", { type: "password", placeholder: "leave empty to keep the current one", oninput: (e) => { pw.p = e.target.value; } })),
+        h("div", { class: "field" }, h("label", {}, "This computer"), checkbox(A, "trust_localhost", "No sign-in needed on this computer"))),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
+          if (pw.p) { if (pw.p.length < 6) throw new Error("use at least 6 characters"); A.password = pw.p; }
+          await saveSettings();
+        }) }, "Save"))),
+      h("h2", {}, "Network"),
+      h("div", { class: "card" }, h("div", { class: "form" },
+        field("Listen on", select(V, "host", [["0.0.0.0", "All networks (other devices can connect)"], ["127.0.0.1", "This computer only"]])),
+        field("Port", text(V, "port", { type: "number" })),
+        h("div", { class: "field" }, h("label", {}, "Start-up"), checkbox(V, "open_browser", "Open the browser when vidcomp starts"))),
+        h("p", { class: "muted small" }, "Network changes apply after restarting vidcomp. Phones and other devices can type but need https for the microphone."),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))));
+  },
+};
+
+async function route() {
+  clearInterval(timer);
+  const tab = (location.hash || "#status").slice(1);
+  document.querySelectorAll("a.tab").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + tab));
+  try {
+    if (!S) S = await api("/api/settings");
+    if (!ENGINES.length) ENGINES = await api("/api/tts/engines");
+    await (TABS[tab] || TABS.status)();
+  } catch (e) {
+    main.replaceChildren(h("h1", {}, "Error"), h("p", {}, e.message));
+  }
+}
+
+window.addEventListener("hashchange", route);
+route();

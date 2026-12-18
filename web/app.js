@@ -1,0 +1,398 @@
+// vidcomp talk page
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const ICONS = {
+  vol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m23 9-6 6M17 9l6 6"/></svg>',
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8z"/></svg>',
+  novideo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 16v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5 0h3a2 2 0 0 1 2 2v3.3l1 1L22 7v10M2 2l20 20"/></svg>',
+};
+
+const state = {
+  characters: [], avatars: {}, character: null,
+  muted: localStorage.getItem("vc_muted") === "1",
+  video: localStorage.getItem("vc_video") !== "0",
+  turn: null, avatarReady: false,
+};
+
+function toast(msg, bad) {
+  const t = document.createElement("div");
+  t.className = "toast" + (bad ? " bad" : "");
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3000);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "/login?next=/"; throw new Error("login required"); }
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.detail) || data.error || r.statusText);
+  return data;
+}
+
+// ------------------------------------------------------------------ player
+// Clips arrive as separate events (audio first, then the rendered video) and
+// are played strictly in order. Two <video> elements alternate so the next
+// clip is buffered while the current one plays.
+
+const player = {
+  items: new Map(), next: 0, playing: false, done: false, els: [$("talkA"), $("talkB")], audio: new Audio(),
+
+  reset() {
+    this.items.clear(); this.next = 0; this.playing = false; this.done = false;
+    for (const el of this.els) { el.pause(); el.removeAttribute("src"); el.load(); el.classList.remove("on"); el.dataset.i = ""; }
+    this.audio.pause(); this.audio.removeAttribute("src");
+    $("caption").textContent = "";
+  },
+  item(i) { if (!this.items.has(i)) this.items.set(i, {}); return this.items.get(i); },
+  update(i, patch) { Object.assign(this.item(i), patch); this.preload(); this.pump(); },
+  finish() { this.done = true; this.pump(); },
+
+  freeEl() { return this.els.find((e) => !e.dataset.i || Number(e.dataset.i) < this.next); },
+  elFor(i) { return this.els.find((e) => e.dataset.i === String(i)); },
+
+  preload() {
+    if (!state.video) return;
+    for (let i = this.next; i < this.next + 2; i++) {
+      const it = this.items.get(i);
+      if (!it || !it.video || this.elFor(i)) continue;
+      const el = this.els.find((e) => !e.dataset.i || (Number(e.dataset.i) < this.next && !e.classList.contains("on")));
+      if (!el) return;
+      el.dataset.i = String(i); el.src = it.video; el.preload = "auto"; el.load();
+    }
+  },
+
+  pump() {
+    if (this.playing) return;
+    const it = this.items.get(this.next);
+    if (!it) {
+      if (this.done) this.idle();
+      return;
+    }
+    if (it.skip) { this.next++; return this.pump(); }
+    if (state.video && it.video) return this.playVideo(this.next, it);
+    if ((!state.video || it.videoFailed) && it.audio) return this.playAudio(this.next, it);
+    if (state.video && !it.video && !it.videoFailed && this.done && !it.audio) { this.next++; return this.pump(); }
+  },
+
+  playVideo(i, it) {
+    let el = this.elFor(i);
+    if (!el) { el = this.freeEl() || this.els[0]; el.dataset.i = String(i); el.src = it.video; }
+    this.playing = true;
+    el.muted = state.muted; el.currentTime = 0;
+    const other = this.els.find((e) => e !== el);
+    const go = () => {
+      // fade the new clip in on top of the previous clip's last frame
+      el.style.zIndex = "2"; other.style.zIndex = "1";
+      el.classList.add("on");
+      setTimeout(() => { if (other.paused) other.classList.remove("on"); }, 160);
+      $("caption").textContent = it.text || "";
+    };
+    el.onended = () => { this.playing = false; this.next++; this.preload(); this.pump(); };
+    el.onerror = () => { this.playing = false; it.videoFailed = true; it.video = null; this.pump(); };
+    el.play().then(go).catch((e) => {
+      if (e.name === "NotAllowedError") { el.muted = true; el.play().then(go).catch(() => el.onended()); toast("Click anywhere to allow sound"); }
+      else el.onended();
+    });
+    this.preload();
+  },
+
+  playAudio(i, it) {
+    this.playing = true;
+    for (const el of this.els) el.classList.remove("on");
+    $("caption").textContent = it.text || "";
+    this.audio.src = it.audio; this.audio.muted = state.muted;
+    this.audio.onended = this.audio.onerror = () => { this.playing = false; this.next++; this.pump(); };
+    this.audio.play().catch(() => this.audio.onended());
+  },
+
+  idle() {
+    for (const el of this.els) el.classList.remove("on");
+    setTimeout(() => { if (!this.playing) $("caption").textContent = ""; }, 1500);
+    setBadge("");
+  },
+
+  setMuted(m) { for (const el of this.els) el.muted = m; this.audio.muted = m; },
+};
+
+// --------------------------------------------------------------- avatar view
+
+function currentAvatar() {
+  return state.avatars[state.character?.avatar] || Object.values(state.avatars)[0];
+}
+
+function showAvatar() {
+  const a = currentAvatar();
+  const idle = $("idle"), still = $("still");
+  if (!a) { still.removeAttribute("src"); idle.removeAttribute("src"); return; }
+  still.src = a.image_url;
+  if (a.idle_url) {
+    if (!idle.src.endsWith(a.idle_url)) { idle.src = a.idle_url; idle.play().catch(() => {}); }
+    idle.classList.remove("hidden");
+  } else {
+    idle.classList.add("hidden"); idle.removeAttribute("src");
+  }
+}
+
+function setBadge(html) {
+  const b = $("badge");
+  b.innerHTML = html;
+  b.classList.toggle("hidden", !html);
+}
+
+async function pollStatus() {
+  try {
+    const d = await api("/api/bootstrap");
+    state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));
+    const s = d.avatar;
+    state.avatarReady = s.ready;
+    const boot = $("boot");
+    if (s.ready || !state.video) {
+      boot.classList.add("hidden");
+    } else {
+      boot.classList.remove("hidden");
+      boot.innerHTML = s.error
+        ? `<strong>The avatar renderer failed to start</strong><span class="muted small">${escapeHtml(s.error)}</span><a href="/admin#status">Open status</a>`
+        : `<div class="dots"><span></span><span></span><span></span></div><strong>Loading the avatar renderer</strong>` +
+          `<span class="muted small">The very first start optimizes it for your GPU, which takes a few minutes.<br>You can type already; replies play once it is ready.</span>`;
+    }
+    showAvatar();
+    const pending = Object.values(state.avatars).some((a) => a.idle_status !== "ready");
+    setTimeout(pollStatus, s.ready && !pending ? 15000 : 2000);
+  } catch (e) {
+    setTimeout(pollStatus, 4000);
+  }
+}
+
+// ------------------------------------------------------------------ turns
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function addMsg(role, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + role;
+  d.textContent = text;
+  $("msgs").appendChild(d);
+  $("msgs").scrollTop = $("msgs").scrollHeight;
+  return d;
+}
+
+function interrupt() {
+  if (state.turn) {
+    fetch(`/api/turn/${state.turn.id}/cancel`, { method: "POST" }).catch(() => {});
+    state.turn.es?.close();
+    state.turn = null;
+  }
+  player.reset();
+}
+
+async function sendTurn({ text = "", blob = null }) {
+  interrupt();
+  const fd = new FormData();
+  fd.append("character", state.character.id);
+  fd.append("video", state.video ? "1" : "0");
+  if (blob) fd.append("audio_file", blob, "speech.webm");
+  else fd.append("text", text);
+  setBadge(blob ? 'Listening <span class="dots"><span></span><span></span><span></span></span>' : 'Thinking <span class="dots"><span></span><span></span><span></span></span>');
+  let id;
+  try {
+    id = (await api("/api/turn", { method: "POST", body: fd })).id;
+  } catch (e) { setBadge(""); toast(e.message, true); return; }
+
+  const turn = { id, last: -1, bubble: null };
+  state.turn = turn;
+  if (text) addMsg("user", text);
+  const es = new EventSource(`/api/turn/${id}/events`);
+  turn.es = es;
+  es.onmessage = (m) => {
+    if (state.turn !== turn) return es.close();
+    const ev = JSON.parse(m.data);
+    if (ev.seq <= turn.last) return;
+    turn.last = ev.seq;
+    handle(turn, ev);
+    if (ev.type === "done") es.close();
+  };
+  es.onerror = () => { if (state.turn !== turn) es.close(); };
+}
+
+function handle(turn, ev) {
+  switch (ev.type) {
+    case "user":
+      if (!turn.userShown) { turn.userShown = true; if (!$("msgs").lastElementChild?.classList.contains("user") || $("msgs").lastElementChild.textContent !== ev.text) addMsg("user", ev.text); }
+      setBadge('Thinking <span class="dots"><span></span><span></span><span></span></span>');
+      break;
+    case "text":
+      if (!turn.bubble) turn.bubble = addMsg("assistant", "");
+      turn.bubble.textContent += ev.delta;
+      $("msgs").scrollTop = $("msgs").scrollHeight;
+      break;
+    case "tool":
+      addMsg("tool", `${ev.name.replace("_", " ")}${ev.args?.query ? ": " + ev.args.query : ev.args?.location ? ": " + ev.args.location : ""}`);
+      setBadge(`Using ${escapeHtml(ev.name.replace("_", " "))} <span class="dots"><span></span><span></span><span></span></span>`);
+      break;
+    case "audio":
+      if (state.video) setBadge('Rendering <span class="dots"><span></span><span></span><span></span></span>');
+      player.update(ev.i, { audio: ev.audio, text: ev.text });
+      if (!state.video) setBadge("");
+      break;
+    case "video":
+      setBadge("");
+      player.update(ev.i, { video: ev.url });
+      break;
+    case "video_error":
+      toast("Avatar render failed; playing the voice only. " + ev.message, true);
+      player.update(ev.i, { videoFailed: true });
+      break;
+    case "tts_error":
+      toast("Voice failed: " + ev.message, true);
+      player.update(ev.i, { skip: true });
+      break;
+    case "error":
+      addMsg("error", ev.message);
+      toast(ev.message, true);
+      setBadge("");
+      break;
+    case "done":
+      player.finish();
+      if (state.turn === turn) state.turn = null;
+      break;
+  }
+}
+
+// -------------------------------------------------------------- microphone
+
+const mic = { rec: null, stream: null, chunks: [], start: 0, toggle: false };
+
+async function micStart() {
+  if (mic.rec) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("The microphone only works on https or on this computer (localhost). Type instead.", true);
+    return;
+  }
+  interrupt();
+  try {
+    mic.stream = mic.stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (e) { toast("Microphone blocked: " + e.message, true); return; }
+  mic.chunks = [];
+  mic.rec = new MediaRecorder(mic.stream);
+  mic.rec.ondataavailable = (e) => e.data.size && mic.chunks.push(e.data);
+  mic.rec.onstop = () => {
+    const dur = Date.now() - mic.start;
+    const blob = new Blob(mic.chunks, { type: mic.rec?.mimeType || "audio/webm" });
+    mic.rec = null;
+    $("mic").classList.remove("rec");
+    if (dur < 400 || blob.size < 2000) { setBadge(""); return; }
+    sendTurn({ blob });
+  };
+  mic.start = Date.now();
+  mic.rec.start();
+  $("mic").classList.add("rec");
+  setBadge("Recording... release to send");
+}
+
+function micStop() {
+  if (mic.rec && mic.rec.state === "recording") mic.rec.stop();
+  mic.toggle = false;
+}
+
+function setupMic() {
+  const b = $("mic");
+  if (!navigator.mediaDevices?.getUserMedia) {
+    b.classList.add("unavailable");
+    $("hint").textContent = "Microphone needs https or localhost. Open vidcomp on this computer to talk, or type here.";
+  } else {
+    $("hint").textContent = "Hold the mic button or Space to talk. Click once to record hands-free, click again to send.";
+  }
+  b.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (mic.toggle) return micStop();
+    micStart();
+  });
+  b.addEventListener("pointerup", () => {
+    if (!mic.rec) return;
+    if (Date.now() - mic.start < 350) { mic.toggle = true; setBadge("Recording... click the mic to send"); }
+    else micStop();
+  });
+  b.addEventListener("pointerleave", () => { if (mic.rec && !mic.toggle && Date.now() - mic.start >= 350) micStop(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || e.repeat || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    e.preventDefault(); micStart();
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    e.preventDefault(); micStop();
+  });
+}
+
+// ------------------------------------------------------------------ setup
+
+async function loadHistory() {
+  $("msgs").innerHTML = "";
+  try {
+    for (const t of await api(`/api/history?character=${encodeURIComponent(state.character.id)}`)) {
+      addMsg("user", t.user); addMsg("assistant", t.assistant);
+    }
+  } catch (e) { /* first run */ }
+}
+
+function selectCharacter(id) {
+  state.character = state.characters.find((c) => c.id === id) || state.characters[0];
+  localStorage.setItem("vc_character", state.character.id);
+  $("character").value = state.character.id;
+  interrupt();
+  showAvatar();
+  loadHistory();
+}
+
+function renderButtons() {
+  $("muteBtn").innerHTML = state.muted ? ICONS.mute : ICONS.vol;
+  $("videoBtn").innerHTML = state.video ? ICONS.video : ICONS.novideo;
+  $("videoBtn").title = state.video ? "Video on (click for voice only: faster)" : "Voice only (click to turn the video back on)";
+}
+
+async function init() {
+  const d = await api("/api/bootstrap");
+  state.characters = d.characters;
+  state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));
+  const sel = $("character");
+  sel.innerHTML = d.characters.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+  sel.onchange = () => selectCharacter(sel.value);
+  selectCharacter(localStorage.getItem("vc_character") || d.characters[0]?.id);
+  renderButtons();
+
+  $("muteBtn").onclick = () => { state.muted = !state.muted; localStorage.setItem("vc_muted", state.muted ? "1" : "0"); player.setMuted(state.muted); renderButtons(); };
+  $("videoBtn").onclick = () => { state.video = !state.video; localStorage.setItem("vc_video", state.video ? "1" : "0"); renderButtons(); pollStatusOnce(); };
+  $("chatBtn").onclick = () => $("drawer").classList.toggle("open");
+  $("closeDrawer").onclick = () => $("drawer").classList.remove("open");
+  $("clearBtn").onclick = async () => {
+    if (!confirm(`Clear the conversation with ${state.character.name}? (Memories are kept.)`)) return;
+    const fd = new FormData(); fd.append("character", state.character.id);
+    await api("/api/history/clear", { method: "POST", body: fd });
+    $("msgs").innerHTML = "";
+  };
+  const send = () => {
+    const t = $("text").value.trim();
+    if (!t) return;
+    $("text").value = "";
+    sendTurn({ text: t });
+  };
+  $("send").onclick = send;
+  $("text").addEventListener("keydown", (e) => { if (e.key === "Enter") send(); if (e.key === "Escape") interrupt(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") interrupt(); });
+  setupMic();
+  pollStatus();
+}
+
+function pollStatusOnce() {
+  api("/api/bootstrap").then((d) => {
+    const boot = $("boot");
+    if (d.avatar.ready || !state.video) boot.classList.add("hidden");
+  }).catch(() => {});
+}
+
+init().catch((e) => toast(e.message, true));

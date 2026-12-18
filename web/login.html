@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vidcomp - sign in</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login">
+  <form class="card login-box" method="post" action="/login">
+    <h1>vidcomp</h1>
+    <p class="muted small" id="err"></p>
+    <div class="field"><label>Username</label><input type="text" name="username" value="admin" autocomplete="username"></div>
+    <div class="field"><label>Password</label><input type="password" name="password" autocomplete="current-password" autofocus></div>
+    <input type="hidden" name="next" id="next" value="/">
+    <button class="primary" style="width:100%">Sign in</button>
+    <p class="muted small">The password is in the file <code>data\config.yaml</code> in the vidcomp folder, and was shown at the end of the installation.</p>
+  </form>
+  <script>
+    const q = new URLSearchParams(location.search);
+    document.getElementById("next").value = q.get("next") || "/";
+    const e = q.get("error");
+    if (e) document.getElementById("err").textContent = e === "nopassword"
+      ? "No password is set. Open vidcomp on the computer it runs on and set one in Settings > Security."
+      : "Wrong username or password.";
+    if (e) document.getElementById("err").style.color = "var(--bad)";
+  </script>
+</body>
+</html>

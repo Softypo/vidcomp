@@ -1,0 +1,514 @@
+"""HTTP API + web UI."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__, audio, avatars, characters, config, history, llm, memory, paths, pipeline, stt, voices
+from . import tts as tts_mod
+from .log import RING, log
+from .tts.omnivoice_tts import PROC as OMNI_PROC
+
+app = FastAPI(title="vidcomp", version=__version__, docs_url=None, redoc_url=None)
+
+# ---------------------------------------------------------------------------
+# auth: a signed cookie; requests from this computer are trusted by default
+
+_SECRET_FILE = os.path.join(paths.DATA, "secret.key")
+if not os.path.exists(_SECRET_FILE):
+    with open(_SECRET_FILE, "w") as f:
+        f.write(secrets.token_hex(32))
+with open(_SECRET_FILE) as f:
+    _SECRET = f.read().strip().encode()
+
+PUBLIC = ("/login", "/static/", "/favicon.ico")
+
+
+def _token(user: str, pw: str) -> str:
+    return hmac.new(_SECRET, f"{user}:{pw}".encode(), hashlib.sha256).hexdigest()
+
+
+def _is_local(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+@app.middleware("http")
+async def auth_mw(request: Request, call_next):
+    path = request.url.path
+    a = config.section("auth", default={}) or {}
+    if path.startswith(PUBLIC) or (a.get("trust_localhost", True) and _is_local(request)):
+        return await call_next(request)
+    want = _token(a.get("username", "admin"), a.get("password", ""))
+    if a.get("password") and hmac.compare_digest(request.cookies.get("vc_session", ""), want):
+        return await call_next(request)
+    if path.startswith("/api/") or path.startswith("/data/"):
+        return JSONResponse({"error": "login required"}, status_code=401)
+    return RedirectResponse(f"/login?next={path}")
+
+
+@app.get("/login")
+def login_page():
+    return FileResponse(os.path.join(paths.WEB, "login.html"))
+
+
+@app.post("/login")
+async def login(username: str = Form(""), password: str = Form(""), next: str = Form("/")):
+    a = config.section("auth", default={}) or {}
+    if not a.get("password"):
+        return RedirectResponse("/login?error=nopassword", status_code=303)
+    ok = hmac.compare_digest(username.strip().lower(), str(a.get("username", "admin")).lower()) and \
+        hmac.compare_digest(password, str(a.get("password")))
+    if not ok:
+        await asyncio.sleep(1.0)
+        return RedirectResponse("/login?error=1", status_code=303)
+    dest = next if next.startswith("/") and not next.startswith("//") else "/"
+    resp = RedirectResponse(dest, status_code=303)
+    resp.set_cookie("vc_session", _token(a.get("username", "admin"), a["password"]),
+                    max_age=60 * 60 * 24 * 90, httponly=True, samesite="lax")
+    return resp
+
+
+@app.get("/logout")
+def logout():
+    resp = RedirectResponse("/login")
+    resp.delete_cookie("vc_session")
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# pages + static
+
+app.mount("/static", StaticFiles(directory=paths.WEB), name="static")
+app.mount("/data/turns", StaticFiles(directory=paths.TURNS), name="turns")
+app.mount("/data/avatars", StaticFiles(directory=paths.AVATARS), name="avatars")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(paths.WEB, "index.html"))
+
+
+@app.get("/admin")
+def admin():
+    return FileResponse(os.path.join(paths.WEB, "admin.html"))
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return FileResponse(os.path.join(paths.WEB, "favicon.svg"), media_type="image/svg+xml")
+
+
+# ---------------------------------------------------------------------------
+# talking
+
+
+@app.get("/api/bootstrap")
+def bootstrap():
+    return {"version": __version__, "characters": characters.all(), "avatars": avatars.list_all(),
+            "avatar": avatars.status()}
+
+
+@app.post("/api/turn")
+async def turn(character: str = Form(""), text: str = Form(""), video: str = Form("1"),
+               audio_file: UploadFile | None = File(None)):
+    path = ""
+    if audio_file is not None:
+        ext = os.path.splitext(audio_file.filename or "")[1] or ".webm"
+        path = os.path.join(paths.TMP, f"rec_{uuid.uuid4().hex[:8]}{ext}")
+        with open(path, "wb") as f:
+            f.write(await audio_file.read())
+    elif not text.strip():
+        raise HTTPException(400, "say or type something")
+    t = pipeline.start(character, text=text, audio_path=path, video=video == "1")
+    return {"id": t.id}
+
+
+@app.get("/api/turn/{tid}/events")
+async def turn_events(tid: str, since: int = 0):
+    t = pipeline.TURNS.get(tid)
+    if t is None:
+        raise HTTPException(404, "unknown turn")
+
+    async def gen():
+        i = since
+        last = time.time()
+        while True:
+            evs = t.events[i:]
+            for ev in evs:
+                yield f"data: {json.dumps(ev)}\n\n"
+                i += 1
+                if ev["type"] == "done":
+                    return
+            if not evs:
+                if time.time() - last > 15:
+                    last = time.time()
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(0.05)
+            else:
+                last = time.time()
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/turn/{tid}/cancel")
+def turn_cancel(tid: str):
+    t = pipeline.TURNS.get(tid)
+    if t:
+        t.cancelled = True
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def get_history(character: str):
+    return history.load(character)[-50:]
+
+
+@app.post("/api/history/clear")
+def clear_history(character: str = Form(...)):
+    history.clear(character)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# characters + avatars
+
+
+@app.get("/api/characters")
+def list_characters():
+    return characters.all()
+
+
+@app.post("/api/characters")
+async def save_character(request: Request):
+    return characters.save(await request.json())
+
+
+@app.delete("/api/characters/{cid}")
+def delete_character(cid: str):
+    characters.remove(cid)
+    return {"ok": True}
+
+
+@app.get("/api/avatars")
+def list_avatars():
+    return avatars.list_all()
+
+
+@app.post("/api/avatars")
+async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_motion: float = Form(1.0)):
+    tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(image.filename or '')[1]}")
+    with open(tmp, "wb") as f:
+        f.write(await image.read())
+    try:
+        return await run_in_threadpool(avatars.add, tmp, name or os.path.splitext(image.filename or "Avatar")[0],
+                                       head_motion)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+@app.put("/api/avatars/{aid}")
+async def edit_avatar(aid: str, request: Request):
+    if avatars.get(aid) is None:
+        raise HTTPException(404, "unknown avatar")
+    d = await request.json()
+    return avatars.update(aid, d.get("name"), d.get("head_motion"))
+
+
+@app.delete("/api/avatars/{aid}")
+def delete_avatar(aid: str):
+    avatars.remove(aid)
+    return {"ok": True}
+
+
+@app.post("/api/avatars/{aid}/idle")
+def regen_idle(aid: str):
+    if avatars.get(aid) is None:
+        raise HTTPException(404, "unknown avatar")
+    avatars.queue_idle(aid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# voices / TTS
+
+
+@app.get("/api/tts/engines")
+def tts_engines():
+    out = []
+    for name, e in tts_mod.ENGINES.items():
+        cfg = tts_mod.engine_cfg(name)
+        info = e.info(cfg)
+        info["config"] = config.masked(cfg)
+        out.append(info)
+    return out
+
+
+_voice_cache: dict = {}
+
+
+@app.get("/api/tts/voices")
+async def tts_voices(engine: str, refresh: int = 0):
+    e = tts_mod.get(engine)
+    cfg = tts_mod.engine_cfg(engine)
+    key = (engine, json.dumps(cfg, sort_keys=True))
+    if not refresh and key in _voice_cache and time.time() - _voice_cache[key][0] < 3600:
+        return _voice_cache[key][1]
+    try:
+        vs = await run_in_threadpool(e.voices, cfg)
+    except Exception as ex:
+        raise HTTPException(502, f"could not list voices: {ex}")
+    _voice_cache[key] = (time.time(), vs)
+    return vs
+
+
+@app.post("/api/tts/test")
+async def tts_test(request: Request):
+    d = await request.json()
+    engine = d.get("engine") or "edge_tts"
+    text = (d.get("text") or "Hi! This is how I sound. Nice to meet you.").strip()[:500]
+    out = os.path.join(paths.TURNS, "_tests", f"t_{uuid.uuid4().hex[:8]}.wav")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    try:
+        _, dur = await run_in_threadpool(tts_mod.synthesize, text, engine, d.get("voice") or "", d.get("speed"), out)
+    except Exception as ex:
+        raise HTTPException(400, str(ex))
+    return {"url": "/data/turns/_tests/" + os.path.basename(out), "duration": round(dur, 2)}
+
+
+@app.get("/api/voices")
+def list_voices():
+    return voices.all()
+
+
+@app.post("/api/voices")
+async def add_voice(name: str = Form(...), kind: str = Form("design"), instruct: str = Form(""),
+                    transcript: str = Form(""), audio_file: UploadFile | None = File(None)):
+    if kind == "design":
+        if not instruct.strip():
+            raise HTTPException(400, "describe the voice, e.g. 'female, young adult, low pitch, british accent'")
+        return voices.add(name, "design", instruct=instruct)
+    if audio_file is None:
+        raise HTTPException(400, "upload or record a 5-15 second voice sample")
+    raw = os.path.join(paths.TMP, f"ref_{uuid.uuid4().hex[:8]}")
+    with open(raw, "wb") as f:
+        f.write(await audio_file.read())
+    wav = raw + ".wav"
+    try:
+        dur = await run_in_threadpool(audio.decode_to_wav, open(raw, "rb").read(), wav, 24000)
+    except Exception as ex:
+        raise HTTPException(400, str(ex))
+    finally:
+        os.remove(raw)
+    if dur < 3:
+        os.remove(wav)
+        raise HTTPException(400, "the sample is too short; use 5-15 seconds of clear speech")
+    if not transcript.strip():
+        try:
+            transcript = await run_in_threadpool(stt.transcribe, wav)
+        except Exception as ex:
+            log.warning(f"could not transcribe voice sample: {ex}")
+    return voices.add(name, "clone", ref_wav_src=wav, transcript=transcript)
+
+
+@app.put("/api/voices/{vid}")
+async def edit_voice(vid: str, request: Request):
+    d = await request.json()
+    v = voices.update(vid, name=d.get("name"), instruct=d.get("instruct"), transcript=d.get("transcript"))
+    if v is None:
+        raise HTTPException(404, "not found")
+    return v
+
+
+@app.delete("/api/voices/{vid}")
+def delete_voice(vid: str):
+    voices.remove(vid)
+    return {"ok": True}
+
+
+@app.get("/api/voices/{vid}/sample")
+def voice_sample(vid: str):
+    v = voices.get(vid)
+    if not v or not v.get("ref_file"):
+        raise HTTPException(404, "no sample")
+    return FileResponse(voices.ref_path(v), media_type="audio/wav")
+
+
+# ---------------------------------------------------------------------------
+# settings
+
+
+@app.get("/api/settings")
+def get_settings():
+    return config.masked(config.get())
+
+
+@app.post("/api/settings")
+async def save_settings(request: Request):
+    new = await request.json()
+    old = config.get()
+    merged = config.unmask(new, old)
+    stt_changed = merged.get("stt") != old.get("stt")
+    avatar_changed = {k: (merged.get("avatar") or {}).get(k) for k in ("port", "decoder")} != \
+        {k: (old.get("avatar") or {}).get(k) for k in ("port", "decoder")}
+    config.save(merged)
+    _voice_cache.clear()
+    if stt_changed:
+        stt.unload()
+        threading.Thread(target=stt.preload, daemon=True).start()
+    if avatar_changed:
+        threading.Thread(target=lambda: (avatars.PROC.stop(), avatars.PROC.ensure(wait=False)), daemon=True).start()
+    return config.masked(config.get())
+
+
+@app.post("/api/llm/models")
+async def llm_models(request: Request):
+    p = await request.json()
+    old = next((x for x in config.section("llm", "presets", default=[]) if x.get("name") == p.get("name")), {})
+    p = config.unmask(p, old)
+    try:
+        return await run_in_threadpool(llm.list_models, p)
+    except Exception as ex:
+        raise HTTPException(502, f"could not reach {p.get('base_url')}: {ex}")
+
+
+@app.post("/api/llm/test")
+async def llm_test(request: Request):
+    d = await request.json()
+    out = []
+    try:
+        await run_in_threadpool(llm.chat, [{"role": "user", "content": "Say hello in one short sentence."}],
+                                out.append, "_test", d.get("name") or "")
+    except Exception as ex:
+        raise HTTPException(502, str(ex))
+    return {"reply": "".join(out)}
+
+
+# ---------------------------------------------------------------------------
+# memory
+
+
+@app.get("/api/memory")
+def get_memory(character: str):
+    return memory.notes(character)
+
+
+@app.post("/api/memory/{cid}")
+async def add_memory(cid: str, request: Request):
+    memory.add(cid, (await request.json()).get("text", ""))
+    return memory.notes(cid)
+
+
+@app.delete("/api/memory/{cid}/{idx}")
+def delete_memory(cid: str, idx: int):
+    memory.remove(cid, idx)
+    return memory.notes(cid)
+
+
+@app.post("/api/memory/{cid}/clear")
+def clear_memory(cid: str):
+    memory.clear(cid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# status + engines
+
+_install_jobs: dict = {}
+
+
+def _gpu():
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,driver_version",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        name, used, total, util, drv = [x.strip() for x in out.splitlines()[0].split(",")]
+        return {"name": name, "used_mb": int(used), "total_mb": int(total), "util": int(util), "driver": drv}
+    except Exception:
+        return None
+
+
+@app.get("/api/status")
+def status():
+    return {
+        "version": __version__,
+        "gpu": _gpu(),
+        "avatar": avatars.status(),
+        "stt": stt.status(),
+        "omnivoice": {"installed": OMNI_PROC.installed(), "running": OMNI_PROC.running(),
+                      "ready": OMNI_PROC.running() and OMNI_PROC.ready(), "error": OMNI_PROC.error,
+                      "install": _install_jobs.get("omnivoice")},
+        "logs": list(RING)[-80:],
+    }
+
+
+@app.post("/api/engines/{name}/restart")
+def engine_restart(name: str):
+    proc = {"ditto": avatars.PROC, "omnivoice": OMNI_PROC}.get(name)
+    if not proc:
+        raise HTTPException(404, "unknown engine")
+    proc.stop()
+    threading.Thread(target=lambda: proc.ensure(wait=False), daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/api/engines/{name}/stop")
+def engine_stop(name: str):
+    proc = {"ditto": avatars.PROC, "omnivoice": OMNI_PROC}.get(name)
+    if proc:
+        proc.stop()
+    return {"ok": True}
+
+
+def _uv() -> str:
+    local = os.path.join(paths.ROOT, ".tools", "uv", "uv.exe")
+    return local if os.path.isfile(local) else (shutil.which("uv") or "uv")
+
+
+@app.post("/api/engines/omnivoice/install")
+def install_omnivoice():
+    job = _install_jobs.get("omnivoice")
+    if job and job.get("state") == "running":
+        return job
+    job = {"state": "running", "log": [], "started": time.time()}
+    _install_jobs["omnivoice"] = job
+
+    def run():
+        env = dict(os.environ)
+        env.setdefault("UV_CACHE_DIR", os.path.join(paths.ROOT, ".cache", "uv"))
+        env.setdefault("UV_PYTHON_INSTALL_DIR", os.path.join(paths.ROOT, ".tools", "python"))
+        env["UV_PYTHON_PREFERENCE"] = "only-managed"
+        try:
+            p = subprocess.Popen([_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, "omnivoice")],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in p.stdout:
+                job["log"] = (job["log"] + [line.rstrip()])[-40:]
+            job["state"] = "done" if p.wait() == 0 else "failed"
+            if job["state"] == "done":
+                job["log"].append("Installed. The model (about 3 GB) downloads on first use.")
+        except Exception as ex:
+            job["state"] = "failed"
+            job["log"].append(str(ex))
+
+    threading.Thread(target=run, daemon=True).start()
+    return job

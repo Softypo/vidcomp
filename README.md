@@ -1,0 +1,183 @@
+# vidcomp
+
+A voice assistant with a talking face that runs on your own Windows PC. You talk (or type), it answers out
+loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
+
+- **Talking avatar** from a single photo or drawing (DITTO, running on your NVIDIA GPU).
+- **Speech recognition** with Whisper, running locally.
+- **Any language model** with an OpenAI-compatible API: LM Studio, Ollama, OpenAI, OpenRouter, Groq and others.
+  The assistant can search the web, read pages, check the weather and remember things about you.
+- **Voices, local or cloud:**
+  - Local: Kokoro (fast, offline) and OmniVoice (voice cloning and voice design).
+  - Cloud: Azure AI Speech, Microsoft Edge (free), OpenAI-compatible, ElevenLabs, Fish Audio, Cartesia and MiniMax.
+- **Characters**: each combines a face, a voice, a personality and a model.
+- **One-click install**: no Python, CUDA, Git, ffmpeg or other tools to set up by hand.
+
+Inspired by [Yvette](https://github.com/MartinForsterNL/Yvette), with the remote TTS engines of
+[Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber).
+
+## Requirements
+
+| | |
+|---|---|
+| System | Windows 10 (1809+) or Windows 11, 64-bit |
+| GPU | NVIDIA RTX 20xx / GTX 16xx or newer with 6 GB+ memory (8 GB+ recommended) and a current [driver](https://www.nvidia.com/drivers) |
+| Disk | about 15 GB (20 GB with OmniVoice) |
+| Internet | for the installation; afterwards only for cloud voices, cloud models and web search |
+
+No administrator rights are needed. Everything is installed inside the vidcomp folder.
+
+## Install
+
+1. Get vidcomp from GitHub in either of two ways:
+   - Click **Code > Download ZIP** and extract it to a short path such as `C:\vidcomp`. The extracted folder may be
+     called `vidcomp-main`, which is fine.
+   - Or, if you have Git: `git clone <repository URL> C:\vidcomp`.
+
+   Avoid OneDrive folders: the models are large. Git is not needed on the computer you install on.
+2. Double-click **`install.bat`**.
+3. Wait. It downloads about 10 GB and takes 10 to 40 minutes. It asks one question: whether to add OmniVoice.
+
+The installer does the following:
+- Checks the GPU, driver and disk space.
+- Fetches its own copy of Python and every package, including PyTorch with CUDA.
+- Downloads the models.
+- Tunes the avatar renderer for your GPU and renders a test clip.
+- Creates a **vidcomp** shortcut on the desktop and in the Start menu.
+- Shows the password for other devices.
+
+If something fails, fix the reported problem and run `install.bat` again. Finished steps are skipped. Running it
+again later is also how to repair or update an installation.
+
+Command-line options: `install.bat -OmniVoice` (add OmniVoice without asking), `-Unattended` (no questions),
+`-NoShortcut`, `-NoStart`.
+
+## Set up a language model
+
+vidcomp needs a language model. The easiest options:
+
+- **LM Studio** (free, local): install it from [lmstudio.ai](https://lmstudio.ai), download a model (for example
+  Qwen3 8B or Gemma 3 12B), then enable *Developer > Start server*. vidcomp connects to it out of the box
+  (`http://localhost:1234/v1`).
+- **Ollama** (free, local): install it from [ollama.com](https://ollama.com) and run `ollama pull qwen3:8b`. In
+  *Settings > Language model*, make "Ollama" the default.
+- **Cloud**: in *Settings > Language model*, add your API key to the OpenAI preset, or add any other
+  OpenAI-compatible service, such as OpenRouter or Groq.
+
+A local model shares the GPU with the avatar. On an 8 to 12 GB card, pick a model of about 8B parameters, or
+use a cloud model.
+
+## Use
+
+Start vidcomp with the desktop shortcut. A console window opens (closing it stops vidcomp), and so does the
+browser at `http://localhost:8900`.
+
+- **Talk:** hold the mic button or the Space bar and release to send. Click the mic once for hands-free
+  recording, and click again to send. You can also type.
+- **Interrupt:** press Esc, or just start talking.
+- **Video on or off:** the camera button switches to voice only, which is faster.
+- **Settings:** the gear icon. From there you can:
+  - add characters, avatars and voices
+  - set API keys
+  - see what is running
+
+The first start after installing takes about a minute while the avatar renderer loads. The page shows its
+progress.
+
+### Voices
+
+| Engine | Needs | Notes |
+|---|---|---|
+| Kokoro | nothing | Local and fast; English (US and UK) |
+| Microsoft Edge | internet | Free, 300+ voices in many languages; an unofficial service, so it may change |
+| Azure AI Speech | key + region | 500+ voices, speaking styles. Create a *Speech* resource in the [Azure portal](https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices) and copy *Key 1* and the *Region* |
+| OpenAI-compatible | key (or a local server) | OpenAI TTS, or any server with the same API (SiliconFlow, Kokoro-FastAPI, ...) |
+| ElevenLabs | API key | Includes your cloned voices |
+| Fish Audio | API key + voice model ID | Community and cloned voices |
+| Cartesia | API key | Very low latency |
+| MiniMax | API key (+ group ID) | Strong in Chinese and English |
+| OmniVoice | optional install | Local voice cloning and design. The model is **non-commercial only** (CC BY-NC 4.0) |
+
+Set engines up under *Settings > Voice engines*: enter the key, pick a voice, click *Save & test*. Then choose
+the engine and voice for a character under *Settings > Characters*. Keys are stored only in
+`data\config.yaml` on this computer, and the browser only ever sees them masked.
+
+### Avatars
+
+Add any portrait (photo or drawing, face clearly visible, looking roughly at the camera) under *Settings >
+Avatars*. vidcomp renders a short idle loop for it once, then animates each reply.
+
+### Speed
+
+The video plays at 25 frames/s. If your GPU renders fewer than about 22 frames/s, vidcomp automatically
+renders every other frame and repeats it ("half frame rate"). This keeps up in real time, and the lips are a
+little less smooth. On an RTX 3060, full rate renders at about 15 frames/s and half rate at about 25 frames/s,
+so it uses half rate. You can force either mode, or lower *Quality steps*, under *Settings > Avatars*. You can
+also turn the video off.
+
+The first sentence of a reply is voiced and rendered on its own. The face starts talking about 3 to 5 seconds
+after you finish speaking, not counting the language model's own time. While it talks, the rest renders in the
+background.
+
+### Other devices
+
+Phones, tablets and other PCs on the same network can open the address shown in the console (for example
+`http://192.168.1.20:8900`) and sign in with the password shown at the end of the installation. The password
+is also in `data\config.yaml`, and you can change it in *Settings > Security*. On first start, Windows may ask
+whether to allow vidcomp through the firewall. Allow it for private networks if you want other devices to
+connect.
+
+Browsers only allow the microphone on `localhost` or HTTPS. On other devices you can type, but talking only
+works on the PC running vidcomp.
+
+## Files
+
+| Folder | Contents |
+|---|---|
+| `data\` | your settings, characters, avatars, voices, memories, conversation history and logs |
+| `models\`, `engines\ditto\checkpoints\` | downloaded AI models |
+| `.venv\`, `engines\*\.venv\`, `.tools\`, `.cache\` | Python and packages |
+
+To move vidcomp, move the folder and run `install.bat` once to refresh the shortcuts. To uninstall, delete the
+folder and the two shortcuts. To keep your characters and settings, copy `data\` first.
+
+## Troubleshooting
+
+- **The installer says the driver is missing or too old:** install the latest NVIDIA driver and run
+  `install.bat` again.
+- **The page shows "avatar renderer failed":** see `data\logs\ditto.log`. Updating the driver usually helps. To
+  use the slower renderer without the TensorRT optimizations, set *Settings > Avatars > Decoder* to *PyTorch*.
+- **"Cannot reach the language model":** start LM Studio's server or Ollama, or check the URL under *Settings >
+  Language model*.
+- **Company networks:** vidcomp uses the Windows certificate store and the Windows proxy setting, so it usually
+  works behind company proxies and TLS inspection without changes.
+- Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `omnivoice.log`, `install.log`).
+
+## Publishing and updating
+
+The repository contains only source code (about 50 files, under 1 MB). `.gitignore` keeps the following out of
+Git:
+- Python environments and models, which `install.bat` downloads on each computer.
+- The `data\` folder. It holds your API keys, password, avatars, voices and conversations, and must never be
+  committed.
+
+`.gitattributes` keeps Windows line endings for the `.bat` and `.ps1` scripts, so they also work from GitHub's
+ZIP download.
+
+To update an installation, get the new code (`git pull`, or download and extract the ZIP over the old folder),
+then run `install.bat` again. Your `data\` folder is kept.
+
+To share vidcomp without GitHub, build a zip on a computer with the source:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\make_release.ps1
+```
+
+This creates `dist\vidcomp-<version>.zip` (about 300 KB, no environments, models or personal data). Copy the
+zip to the other computer, extract it, and double-click `install.bat`.
+
+## Licenses
+
+vidcomp's own code is MIT licensed (see `LICENSE`). It downloads and uses third-party components with their own
+licenses: see `THIRD_PARTY_NOTICES.md`. In particular, the **OmniVoice model weights are licensed for
+non-commercial use only**. Only clone voices you have permission to use.

@@ -1,0 +1,51 @@
+# vidcomp .gitignore
+# Only source code goes to GitHub. install.bat downloads or generates
+# everything listed here on each computer.
+
+# --- Python, uv and package caches (install.bat) ---------------------------
+.tools/
+.cache/
+.venv/
+engines/*/.venv/
+
+# --- AI models (install.bat downloads them) --------------------------------
+models/
+engines/ditto/checkpoints/
+
+# --- DITTO upstream source (downloaded at a pinned commit) -----------------
+engines/ditto/src/
+
+# --- built for each GPU (TensorRT engine) ----------------------------------
+engines/ditto/trt_cache/
+engines/ditto/tmp/
+
+# --- personal data: settings, API keys, password, avatars, voices, chats ---
+# Never commit this folder: data/config.yaml holds your API keys and
+# password, and data/secret.key signs login cookies.
+data/
+
+# --- generated files -------------------------------------------------------
+web/icon.ico
+dist/
+
+# --- secrets that might end up in the project folder by accident ----------
+.env
+.env.*
+*.key
+*.pem
+
+# --- Python bytecode, logs, temporary files --------------------------------
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.bak
+
+# --- editors and operating systems -----------------------------------------
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+*.lnk
