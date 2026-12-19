@@ -259,7 +259,10 @@ const TABS = {
              m.loaded && m.gpu_pct < 100 ? h("p", { class: "small", style: "color:var(--warn)" },
                "Part of the model runs on the processor, which makes replies several times slower. Turn on the GPU memory saver above, " +
                "lower the context size on the Language model page, choose a smaller model, or click Reload.") : null,
-             h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/llm/reload", { method: "POST" }); toast(r && r.loaded ? `Loaded: ${r.gpu_pct}% on the graphics card` : "Reloaded"); }) }, "Reload model"))]
+             h("div", { class: "actions" },
+               h("button", { onclick: (e) => busy(e.target, async () => { const r = await api("/api/llm/reload", { method: "POST" }); toast(r && r.loaded ? `Loaded: ${r.gpu_pct}% on the graphics card` : "Reloaded"); draw(); }) }, m.loaded ? "Reload model" : "Load model"),
+               m.loaded ? h("button", { title: "Frees its memory now. It loads again by itself on the next message.",
+                 onclick: (e) => busy(e.target, async () => { const r = await api("/api/llm/unload", { method: "POST" }); toast(r && r.loaded ? "Ollama still lists the model as loaded" : "Unloaded; it loads again on your next message", r && r.loaded); draw(); }) }, "Unload model") : null)]
           : h("div", { class: "stat" }, h("span", { class: "muted" }, "Server"), h("span", {}, m.kind === "openai" ? "OpenAI-compatible" : "-")));
       box.replaceChildren(
         h("div", { class: "grid" },

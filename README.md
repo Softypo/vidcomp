@@ -241,7 +241,8 @@ The first words come about a second later. Switch it on, off or back to automati
 same page shows how much of the language model fits on the graphics card. If it is less than 100%, part of the
 model runs on the processor and replies are several times slower. To fix that, lower the context size, choose a
 smaller model, or click *Reload model*. A model that was loaded before vidcomp started may have taken memory the
-avatar now needs; reloading it fixes that.
+avatar now needs; reloading it fixes that. *Unload model* frees its memory at once (for a game, say, or another
+AI program); it loads again by itself on your next message, or with *Load model*. These buttons work with Ollama.
 
 Optional Ollama settings that save more memory: set the Windows environment variables `OLLAMA_FLASH_ATTENTION=1`
 and `OLLAMA_KV_CACHE_TYPE=q8_0`, then restart Ollama. Both make the context use less memory.

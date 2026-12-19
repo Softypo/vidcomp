@@ -474,6 +474,15 @@ async def llm_reload():
         raise HTTPException(502, str(ex))
 
 
+@app.post("/api/llm/unload")
+async def llm_unload():
+    """Take the model off the GPU now (Ollama); it loads again on the next message."""
+    try:
+        return await run_in_threadpool(llm.unload)
+    except Exception as ex:
+        raise HTTPException(502, str(ex))
+
+
 @app.post("/api/llm/test")
 async def llm_test(request: Request):
     d = await request.json()

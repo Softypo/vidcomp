@@ -542,23 +542,36 @@ def warmup(preset_name: str = "") -> dict | None:
     return status(p)
 
 
+def unload(preset_name: str = "") -> dict:
+    """Take the model off the GPU now (Ollama). It loads again on the next message."""
+    p = preset(preset_name)
+    if api_kind(p) != "ollama":
+        raise LLMError("Unloading is only available for Ollama.")
+    model = model_name(p)
+    if not model:
+        return status(p)
+    try:
+        r = httpx.post(_root(p) + "/api/chat", json={"model": model, "messages": [], "keep_alive": 0}, timeout=60)
+    except httpx.ConnectError:
+        raise LLMError(f"Cannot reach Ollama at {_root(p)}. Is it running?") from None
+    if r.status_code != 200:
+        raise LLMError(_friendly(_error_text(r), model))
+    for _ in range(60):
+        if not any(m["name"] == model or m.get("model") == model for m in _ollama_loaded(p)):
+            break
+        time.sleep(0.5)
+    log.info(f"unloaded the language model {model}")
+    return status(p)
+
+
 def reload(preset_name: str = "") -> dict | None:
     """Unload the model, then load it again (Ollama). Ollama decides how much of
     a model goes on the GPU when it loads it, from the memory free at that
     moment; a model loaded before vidcomp started can end up over-committing
     the card, which makes everything slow."""
-    p = preset(preset_name)
-    if api_kind(p) != "ollama":
+    if api_kind(preset(preset_name)) != "ollama":
         raise LLMError("Reloading is only available for Ollama.")
-    model = model_name(p)
-    try:
-        httpx.post(_root(p) + "/api/chat", json={"model": model, "messages": [], "keep_alive": 0}, timeout=60)
-    except httpx.ConnectError:
-        raise LLMError(f"Cannot reach Ollama at {_root(p)}. Is it running?") from None
-    for _ in range(60):
-        if not any(m["name"] == model or m.get("model") == model for m in _ollama_loaded(p)):
-            break
-        time.sleep(0.5)
+    unload(preset_name)
     return warmup(preset_name)
 
 
