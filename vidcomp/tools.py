@@ -119,7 +119,10 @@ def run(name: str, args: dict, character_id: str, open_link: Callable[[str, str]
     """open_link(url, title): shows/opens a page for the user (set by the conversation turn)."""
     try:
         if name == "open_link":
-            url = web_url(args.get("url", ""))
+            url = str(args.get("url") or args.get("link") or args.get("address") or args.get("href") or "").strip()
+            if url and "://" not in url and re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,}(/\S*)?", url):
+                url = "https://" + url            # "python.org"
+            url = web_url(url)
             if not url:
                 return "Not opened: only full http or https web addresses can be opened."
             if not open_link or not config.section("llm", "open_links", default=True):

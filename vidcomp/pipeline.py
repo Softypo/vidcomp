@@ -15,7 +15,7 @@ import time
 import uuid
 import webbrowser
 
-from . import avatars, characters, config, history, llm, memory, paths, stt, tools, vision
+from . import avatars, characters, config, history, links, llm, memory, paths, stt, tools, vision
 from . import tts as tts_mod
 from .log import log
 
@@ -33,7 +33,13 @@ PROACTIVE_AGAIN = (" You already spoke up {n} and I have not answered; do not re
 LINKS_NOTE = ("\n- Your web search results are shown to the user as clickable links in the chat, so do not read "
               "out web addresses. When you mention a web page, write it as a markdown link [title](address): it is "
               "shown, not spoken.{open}")
-OPEN_NOTE = " If the user asks you to open a page, call open_link with its address."
+OPEN_NOTE = (" You can open web pages for the user: the open_link tool opens a page in a new tab of their web "
+             "browser. When they ask you to open a page, a link or one of your search results, call open_link with "
+             "its address; never say that you cannot open links.")
+# Added to the user's message when they ask to open a page (see links.py)
+OPENED_NOTE = ("\n\n[Done by the app just now, as I asked: {done} Do not call open_link for it again; just tell me "
+               "in a few words.]")
+OPEN_NUDGE = "\n\n[You can open web pages for me: call the open_link tool with the page's address.]"
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
@@ -290,22 +296,44 @@ def _respond(t: Turn):
             last_think[0] = time.time()
             t.emit("status", phase="reasoning", chars=chars)
 
+    # "open the second one": the app finds the link and opens it itself, then tells the
+    # model, because many models refuse to call open_link ("I can't open links")
+    tools_on = bool(config.section("llm", "tools", default=True))
+    want = None
+    if not t.proactive and t.user_text and config.section("llm", "open_links", default=True):
+        want = links.request(t.user_text)
+    note = ""
+    if want and not want.search:          # a search in the same message: its results come later
+        target = links.pick(want, [links.turn_links(e) for e in reversed(history.load(c["id"])[-4:])])
+        if target:
+            log.info(f"the user asked to open {target['url']}")
+            note = OPENED_NOTE.format(done=open_link(target["url"], target["title"]))
+    if want and not note and tools_on:
+        note = OPEN_NUDGE
+
     t.emit("status", phase="thinking")
     system = characters.system_prompt(c) + memory.prompt_block(c["id"])
     if t.images:
         system += VISION_NOTE
-    if config.section("llm", "tools", default=True):
+    if tools_on:
         system += LINKS_NOTE.format(open=OPEN_NOTE if config.section("llm", "open_links", default=True) else "")
     msgs = [{"role": "system", "content": system}]
     msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16),
                              keep_media=int(config.section("vision", "history_turns", default=2) or 0))
-    user = {"role": "user", "content": _user_content(t)}
+    user = {"role": "user", "content": _user_content(t) + note}
     if t.images:
         user["images"] = [os.path.join(t.dir, i["file"]) for i in t.images]
     msgs.append(user)
     try:
         llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool, on_think=on_think,
                  open_link=open_link)
+        if want and not any(x["kind"] == "open" for x in t.links):
+            # the model did not open it: a result of this turn's search, or the link it gave instead
+            now = links.turn_links({"links": t.links, "assistant": t.assistant_text})
+            target = links.pick(want, [now], default_first=want.search)
+            if target:
+                log.info(f"the model did not open the page; opening {target['url']}")
+                open_link(target["url"], target["title"])
     finally:
         with cv:
             if buf["text"].strip():

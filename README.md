@@ -114,10 +114,12 @@ browser at `http://localhost:8900`.
   block sound until then). With the screen or webcam shared, it can comment on what it sees.
 - **Links:** when the assistant searches the web, the results show as links in the conversation (the speech
   bubble button; a dot on it means there is something new), and links in its replies can be clicked. Web
-  addresses are never read out: it says the site's name instead. Ask it to open a page ("open the second one")
-  and it opens in a new tab of your default browser on the PC running vidcomp; on a phone or another device,
-  that device's page opens it (if its browser blocks that, tap the link). Turn opening off under *Settings >
-  Language model > Links*. This needs a model that supports tools.
+  addresses are never read out: it says the site's name instead. Ask it to open a page ("open the second one",
+  "open it", "open the wikipedia one", "open python.org", "ábrelo") and it opens in a new tab of your default
+  browser on the PC running vidcomp; on a phone or another device, that device's page opens it (if its browser
+  blocks that, tap the link). The app works out which link you mean and opens it itself, so this works even
+  with models that insist they cannot open links. Turn opening off under *Settings > Language model > Links*.
+  Web search needs a model that supports tools.
 - **Settings:** the gear icon. From there you can:
   - add characters, avatars and voices
   - set API keys

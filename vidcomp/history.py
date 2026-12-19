@@ -75,6 +75,10 @@ def messages(cid: str, turns: int, keep_media: int = 2) -> list:
             if found and n >= len(items) - 4:   # so "open the second one" works in the next turns
                 content += "\n\n[Search results I showed the user: " + "; ".join(
                     f"{i}. {x.get('title', '')} <{x.get('url', '')}>" for i, x in enumerate(found, 1)) + "]"
+            opened = [x for x in t.get("links") or [] if x.get("kind") == "open"]
+            if opened and n >= len(items) - 4:
+                content += "\n\n[I opened in the user's browser: " + "; ".join(
+                    f"{x.get('title', '')} <{x.get('url', '')}>" for x in opened) + "]"
             out.append({"role": "assistant", "content": content})
     return out
 

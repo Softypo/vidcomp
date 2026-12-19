@@ -465,6 +465,7 @@ def chat(messages: list, on_text: Callable[[str], None], character_id: str, pres
                 {"id": c["id"] or f"call_{i}", "type": "function",
                  "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for i, c in enumerate(calls)]})
         for i, c in enumerate(calls):
+            log.info(f"tool {c['name']} {json.dumps(c['args'], ensure_ascii=False)[:200]}")
             result = tools.run(c["name"], c["args"], character_id, open_link)
             if on_tool:
                 on_tool(c["name"], c["args"], result)
