@@ -15,6 +15,7 @@ import json
 import re
 import time
 from typing import Callable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -375,7 +376,8 @@ def _stream_openai(p, body, on_text, on_think):
 
 def chat(messages: list, on_text: Callable[[str], None], character_id: str, preset_name: str = "",
          on_tool: Callable[[str, dict, str], None] | None = None,
-         on_think: Callable[[int], None] | None = None, max_rounds: int = 6) -> str:
+         on_think: Callable[[int], None] | None = None, max_rounds: int = 6,
+         open_link: Callable[[str, str], str] | None = None) -> str:
     """Run a chat turn, executing tool calls, streaming the answer to on_text.
 
     messages: [{role, content, images?: [jpeg paths]}]. Raises LLMError with a
@@ -416,7 +418,7 @@ def chat(messages: list, on_text: Callable[[str], None], character_id: str, pres
             if think == "off" and key not in _no_effort:
                 body["reasoning_effort"] = "none"
         if use_tools:
-            body["tools"] = tools.TOOLS
+            body["tools"] = tools.tool_list()
 
         try:
             if kind == "ollama":
@@ -463,7 +465,7 @@ def chat(messages: list, on_text: Callable[[str], None], character_id: str, pres
                 {"id": c["id"] or f"call_{i}", "type": "function",
                  "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for i, c in enumerate(calls)]})
         for i, c in enumerate(calls):
-            result = tools.run(c["name"], c["args"], character_id)
+            result = tools.run(c["name"], c["args"], character_id, open_link)
             if on_tool:
                 on_tool(c["name"], c["args"], result)
             if kind == "ollama":
@@ -478,7 +480,7 @@ def chat(messages: list, on_text: Callable[[str], None], character_id: str, pres
         # it thought until the budget ran out (some models cannot turn thinking off): once more, with room
         log.warning(f"{model} spent its reply budget thinking; retrying with 4096 tokens")
         _thinks_anyway.add(key)
-        return chat(messages, on_text, character_id, preset_name, on_tool, on_think, max_rounds)
+        return chat(messages, on_text, character_id, preset_name, on_tool, on_think, max_rounds, open_link)
     if not full.strip():
         if thinking_total and done_reason == "length":
             raise LLMError("The model used its whole reply budget for thinking and never answered. Turn thinking "
@@ -630,9 +632,18 @@ def report(st: dict | None):
         log.info(msg)
 
 
+def _say_site(m) -> str:
+    try:
+        host = urlparse(m.group(1)).hostname or ""
+    except ValueError:
+        host = ""
+    return (host[4:] if host.startswith("www.") else host or "link") + m.group(2)
+
+
 def clean_for_speech(text: str) -> str:
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
-    text = re.sub(r"https?://\S+", "link", text)
+    text = re.sub(r"\[([^\]]+)\]\(\s*<?https?://(?:[^()\s]|\([^()\s]*\))*>?\s*\)", r"\1", text)    # [title](address): the title
+    text = re.sub(r"<?(https?://[^\s)>\]]+?)>?([.,;:!?]*)(?=\s|$|[)\]])", _say_site, text)     # a bare address: its site
     text = re.sub(r"[*_#`~>|]+", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", text)

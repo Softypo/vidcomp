@@ -70,7 +70,12 @@ def messages(cid: str, turns: int, keep_media: int = 2) -> list:
                 note = "[Earlier I shared " + ", ".join(what) + "; you can no longer see it.] "
             out.append({"role": "user", "content": note + (t.get("user") or "")})
         if t.get("assistant"):
-            out.append({"role": "assistant", "content": t["assistant"]})
+            content = t["assistant"]
+            found = [x for x in t.get("links") or [] if x.get("kind") == "search"][:8]
+            if found and n >= len(items) - 4:   # so "open the second one" works in the next turns
+                content += "\n\n[Search results I showed the user: " + "; ".join(
+                    f"{i}. {x.get('title', '')} <{x.get('url', '')}>" for i, x in enumerate(found, 1)) + "]"
+            out.append({"role": "assistant", "content": content})
     return out
 
 

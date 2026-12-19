@@ -19,6 +19,7 @@ auth:
 llm:
   active: LM Studio
   tools: true            # web search, weather, memory... (turned off automatically if the server rejects tools)
+  open_links: true       # the assistant may open web pages in a new browser tab when you ask it to
   history_turns: 16
   preload: true          # Ollama: load the model at start, after the avatar renderer
   presets:

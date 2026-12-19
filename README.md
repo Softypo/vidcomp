@@ -112,6 +112,12 @@ browser at `http://localhost:8900`.
   times in a row it may do so while you stay silent. Anything you say, type or click starts the wait over. It
   only happens while the talk page is open and visible, and after you have clicked the page once (browsers
   block sound until then). With the screen or webcam shared, it can comment on what it sees.
+- **Links:** when the assistant searches the web, the results show as links in the conversation (the speech
+  bubble button; a dot on it means there is something new), and links in its replies can be clicked. Web
+  addresses are never read out: it says the site's name instead. Ask it to open a page ("open the second one")
+  and it opens in a new tab of your default browser on the PC running vidcomp; on a phone or another device,
+  that device's page opens it (if its browser blocks that, tap the link). Turn opening off under *Settings >
+  Language model > Links*. This needs a model that supports tools.
 - **Settings:** the gear icon. From there you can:
   - add characters, avatars and voices
   - set API keys

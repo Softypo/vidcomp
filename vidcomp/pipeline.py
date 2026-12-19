@@ -13,8 +13,9 @@ import re
 import threading
 import time
 import uuid
+import webbrowser
 
-from . import avatars, characters, config, history, llm, memory, paths, stt, vision
+from . import avatars, characters, config, history, llm, memory, paths, stt, tools, vision
 from . import tts as tts_mod
 from .log import log
 
@@ -29,6 +30,10 @@ PROACTIVE_NOTE = ("[No new message: I have been quiet for {idle}. Speak up on yo
                   "One or two short sentences. Do not mention this note.]")
 PROACTIVE_AGAIN = (" You already spoke up {n} and I have not answered; do not repeat yourself. Say something different, "
                    "or gently check whether I am still there.")
+LINKS_NOTE = ("\n- Your web search results are shown to the user as clickable links in the chat, so do not read "
+              "out web addresses. When you mention a web page, write it as a markdown link [title](address): it is "
+              "shown, not spoken.{open}")
+OPEN_NOTE = " If the user asks you to open a page, call open_link with its address."
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
@@ -62,6 +67,8 @@ class Turn:
         self.created = time.time()
         self.proactive = 0           # > 0: the character speaks up after this many silent seconds
         self.proactive_count = 1     # how many times in a row, the user still silent
+        self.local = False           # the user is at this computer (links open in its browser)
+        self.links: list[dict] = []  # links shown in this turn: {"title", "url", "kind": search|open}
 
     def url(self, name: str) -> str:
         return f"/data/turns/{self.id}/{name}"
@@ -79,12 +86,13 @@ class Turn:
 
 def start(character_id: str, text: str = "", audio_path: str = "", video: bool = True,
           images: list[dict] | None = None, docs: list[dict] | None = None,
-          proactive: int = 0, proactive_count: int = 1) -> Turn:
+          proactive: int = 0, proactive_count: int = 1, local: bool = False) -> Turn:
     """images: [{"data": jpeg bytes, "kind": screen|camera|file, "name"}] (already
     normalized by vision.normalize_image); docs: [{"name", "text"}].
     proactive: the user has been silent this many seconds and the character
     speaks up on its own (text and audio are ignored)."""
     t = Turn(character_id, video)
+    t.local = bool(local)
     if proactive > 0:
         t.proactive, t.proactive_count = int(proactive), max(1, int(proactive_count))
         text, audio_path = "", ""
@@ -128,6 +136,8 @@ def _run(t: Turn, text: str, audio_path: str):
         if (t.user_text or t.images or t.docs or t.proactive) and t.assistant_text:
             entry = {"id": t.id, "t": int(t.created), "user": t.user_text, "assistant": t.assistant_text.strip(),
                      "clips": t.clips}
+            if t.links:
+                entry["links"] = t.links
             if t.proactive:
                 entry["proactive"] = True
                 entry["llm_user"] = _user_content(t)
@@ -245,7 +255,32 @@ def _respond(t: Turn):
                 cv.notify_all()
 
     def on_tool(name, args, result):
-        t.emit("tool", name=name, args=args)
+        if name != "open_link":            # opening shows its own line
+            t.emit("tool", name=name, args=args)
+        if name == "web_search":
+            found = tools.search_links(result)
+            if found:
+                t.links += [{**x, "kind": "search"} for x in found]
+                t.emit("links", items=found)
+
+    def open_link(url: str, title: str) -> str:
+        t.check()
+        link = {"title": title or url, "url": url, "kind": "open"}
+        if t.local:   # the user is at this computer: its default browser
+            try:
+                webbrowser.open_new_tab(url)
+            except Exception as e:
+                log.warning(f"could not open {url}: {e}")
+                t.links.append(link)
+                t.emit("open", url=url, title=link["title"], opened=False)
+                return "Could not open the browser on this computer; the user got the link to click instead."
+            t.links.append(link)
+            t.emit("open", url=url, title=link["title"], opened=True)
+            log.info(f"opened {url} in the browser")
+            return f"Opened {url} in a new tab of the user's web browser."
+        t.links.append(link)
+        t.emit("open", url=url, title=link["title"], opened=False)   # another device: its page opens it
+        return f"The user's device was asked to open {url} in a new tab (if it blocks that, they see a link to tap)."
 
     last_think = [0.0]
 
@@ -259,6 +294,8 @@ def _respond(t: Turn):
     system = characters.system_prompt(c) + memory.prompt_block(c["id"])
     if t.images:
         system += VISION_NOTE
+    if config.section("llm", "tools", default=True):
+        system += LINKS_NOTE.format(open=OPEN_NOTE if config.section("llm", "open_links", default=True) else "")
     msgs = [{"role": "system", "content": system}]
     msgs += history.messages(c["id"], int(config.section("llm", "history_turns", default=16) or 16),
                              keep_media=int(config.section("vision", "history_turns", default=2) or 0))
@@ -267,7 +304,8 @@ def _respond(t: Turn):
         user["images"] = [os.path.join(t.dir, i["file"]) for i in t.images]
     msgs.append(user)
     try:
-        llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool, on_think=on_think)
+        llm.chat(msgs, on_text, c["id"], preset_name=c.get("llm") or "", on_tool=on_tool, on_think=on_think,
+                 open_link=open_link)
     finally:
         with cv:
             if buf["text"].strip():

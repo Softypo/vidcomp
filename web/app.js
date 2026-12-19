@@ -196,6 +196,59 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// links: [title](https://...) and bare https://... addresses become clickable (new tab)
+const LINK_RE = /\[([^\]\n]{1,300})\]\(\s*<?(https?:\/\/(?:[^()\s<>]|\([^()\s]*\))+)>?\s*\)|(https?:\/\/[^\s<>()\]]+(?:\([^\s()]*\)[^\s<>()\]]*)*)/g;
+
+function linkEl(url, label) {
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.textContent = label || (url.length > 70 ? url.slice(0, 67) + "\u2026" : url);
+  a.title = url;
+  return a;
+}
+
+function linkify(el, text) {
+  el.replaceChildren();
+  let last = 0;
+  for (const m of text.matchAll(LINK_RE)) {
+    let url = m[2] || m[3], end = m.index + m[0].length;
+    if (!m[1]) {   // a bare address: leave sentence punctuation outside the link
+      const trail = url.match(/[.,;:!?'"]+$/);
+      if (trail) { url = url.slice(0, -trail[0].length); end -= trail[0].length; }
+    }
+    el.append(text.slice(last, m.index), linkEl(url, m[1]));
+    last = end;
+  }
+  el.append(text.slice(last));
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return url; }
+}
+
+function markUnread() {
+  if (!$("drawer").classList.contains("open")) $("chatBtn").classList.add("unread");
+}
+
+// a list of links (search results, or a page that was opened) in the conversation
+function addLinks(items, label) {
+  const d = document.createElement("div");
+  d.className = "msg links";
+  if (label) { const l = document.createElement("div"); l.className = "label"; l.textContent = label; d.append(l); }
+  for (const it of items) {
+    const a = linkEl(it.url, "");
+    a.replaceChildren();
+    const t = document.createElement("span"); t.className = "t"; t.textContent = it.title || it.url;
+    const u = document.createElement("span"); u.className = "u"; u.textContent = hostOf(it.url);
+    a.append(t, u);
+    d.append(a);
+  }
+  $("msgs").appendChild(d);
+  $("msgs").scrollTop = $("msgs").scrollHeight;
+  markUnread();
+  return d;
+}
+
 function addMsg(role, text, images = [], docs = []) {
   const d = document.createElement("div");
   d.className = "msg " + role;
@@ -214,7 +267,10 @@ function addMsg(role, text, images = [], docs = []) {
     }
     d.append(shots);
   }
-  if (text) d.append(document.createTextNode(text));
+  if (text) {
+    if (role === "assistant") { const s = document.createElement("span"); linkify(s, text); d.append(s); }
+    else d.append(document.createTextNode(text));
+  }
   $("msgs").appendChild(d);
   $("msgs").scrollTop = $("msgs").scrollHeight;
   return d;
@@ -278,9 +334,23 @@ function handle(turn, ev) {
         setBadge(`Thinking \u00b7 ${ev.chars >= 1000 ? (ev.chars / 1000).toFixed(1) + "k" : ev.chars} characters <span class="dots"><span></span><span></span><span></span></span>`);
       break;
     case "text":
-      if (!turn.bubble) turn.bubble = addMsg("assistant", "");
-      turn.bubble.textContent += ev.delta;
+      if (!turn.bubble) { turn.bubble = addMsg("assistant", ""); turn.raw = ""; }
+      turn.raw += ev.delta;
+      linkify(turn.bubble, turn.raw);
       $("msgs").scrollTop = $("msgs").scrollHeight;
+      if (LINK_RE.test(ev.delta) || /\]\(/.test(turn.raw)) markUnread();
+      LINK_RE.lastIndex = 0;
+      break;
+    case "links":
+      addLinks(ev.items, "Search results");
+      break;
+    case "open":
+      if (ev.opened) addLinks([{ title: ev.title, url: ev.url }], "Opened in your browser");
+      else {
+        // this page is on another device: open it here (a blocked pop-up still leaves the link to tap)
+        addLinks([{ title: ev.title, url: ev.url }], "Opening (tap if it did not open)");
+        window.open(ev.url, "_blank", "noopener,noreferrer");
+      }
       break;
     case "tool":
       addMsg("tool", `${ev.name.replace("_", " ")}${ev.args?.query ? ": " + ev.args.query : ev.args?.location ? ": " + ev.args.location : ""}`);
@@ -672,7 +742,10 @@ async function loadHistory() {
     for (const t of await api(`/api/history?character=${encodeURIComponent(state.character.id)}`)) {
       if (t.proactive) addMsg("tool", `${state.character.name} spoke up`);
       else addMsg("user", t.user, (t.images || []).map((i) => i.url), t.docs || []);
+      const found = (t.links || []).filter((l) => l.kind === "search"), opened = (t.links || []).filter((l) => l.kind === "open");
+      if (found.length) addLinks(found, "Search results");
       addMsg("assistant", t.assistant);
+      if (opened.length) addLinks(opened, "Opened");
     }
   } catch (e) { /* first run */ }
 }
@@ -723,7 +796,7 @@ async function init() {
 
   $("muteBtn").onclick = () => { state.muted = !state.muted; localStorage.setItem("vc_muted", state.muted ? "1" : "0"); player.setMuted(state.muted); renderButtons(); };
   $("videoBtn").onclick = () => { state.video = !state.video; localStorage.setItem("vc_video", state.video ? "1" : "0"); renderButtons(); pollStatusOnce(); };
-  $("chatBtn").onclick = () => $("drawer").classList.toggle("open");
+  $("chatBtn").onclick = () => { $("drawer").classList.toggle("open"); $("chatBtn").classList.remove("unread"); };
   $("closeDrawer").onclick = () => $("drawer").classList.remove("open");
   $("clearBtn").onclick = async () => {
     if (!confirm(`Clear the conversation with ${state.character.name}? (Memories are kept.)`)) return;

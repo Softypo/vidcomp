@@ -130,7 +130,7 @@ def _upload_name(f: UploadFile) -> str:
 
 
 @app.post("/api/turn")
-async def turn(character: str = Form(""), text: str = Form(""), video: str = Form("1"),
+async def turn(request: Request, character: str = Form(""), text: str = Form(""), video: str = Form("1"),
                audio_file: UploadFile | None = File(None),
                images: list[UploadFile] | None = File(None), image_kinds: list[str] | None = Form(None),
                files: list[UploadFile] | None = File(None),
@@ -176,7 +176,7 @@ async def turn(character: str = Form(""), text: str = Form(""), video: str = For
     elif not text.strip() and not shared_imgs and not docs and proactive <= 0:
         raise HTTPException(400, "say or type something")
     t = pipeline.start(character, text=text, audio_path=path, video=video == "1", images=shared_imgs, docs=docs,
-                       proactive=max(0, proactive), proactive_count=proactive_count)
+                       proactive=max(0, proactive), proactive_count=proactive_count, local=_is_local(request))
     return {"id": t.id}
 
 
