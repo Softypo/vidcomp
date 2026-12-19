@@ -17,7 +17,10 @@ $include = @(
     'engines\ditto\pyproject.toml', 'engines\ditto\uv.lock', 'engines\ditto\ditto_server.py',
     'engines\ditto\accel.py', 'engines\ditto\compat.py',
     'engines\omnivoice\pyproject.toml', 'engines\omnivoice\uv.lock', 'engines\omnivoice\omnivoice_server.py',
-    'engines\flashhead\pyproject.toml', 'engines\flashhead\uv.lock', 'engines\flashhead\flashhead_server.py'
+    'engines\flashhead\pyproject.toml', 'engines\flashhead\uv.lock', 'engines\flashhead\flashhead_server.py',
+    'engines\motion\pyproject.toml', 'engines\motion\uv.lock', 'engines\motion\motion_engine.py',
+    'engines\motion\prompts.safetensors', 'engines\motion\LTX-Video-Open-Weights-License-0.X.txt',
+    'engines\motion\config\transformer\config.json', 'engines\motion\config\vae\config.json'
 )
 $globs = @('vidcomp\*.py', 'vidcomp\tts\*.py', 'web\*.html', 'web\*.js', 'web\*.css', 'web\*.svg')
 

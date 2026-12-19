@@ -23,7 +23,7 @@ import uuid
 
 import httpx
 
-from . import body, config, gpu, paths
+from . import body, config, faces, gpu, paths
 from .log import log
 from .procs import EngineProcess
 
@@ -110,9 +110,33 @@ def mask_path(aid: str, eng: str) -> str:
     return os.path.join(_dir(aid), f"mask_{eng}.png")
 
 
+# body movement styles: simple = the warp (vidcomp/body.py); ai_* = engines/motion (LTX-Video)
+BODY_STYLES = ("off", "simple", "ai_warp", "ai_calm", "ai_lively")
+MOTION_PY = paths.engine_python("motion")
+MOTION_CKPT = os.path.join(paths.ENGINES, "motion", "checkpoints", "ltxv-2b-0.9.8-distilled.safetensors")
+
+
+def motion_installed() -> bool:
+    return os.path.isfile(MOTION_PY) and os.path.isfile(MOTION_CKPT)
+
+
+def body_style(m: dict) -> str:
+    """The chosen style (avatars from before the styles: by their strength)."""
+    st = m.get("body_style")
+    if st in BODY_STYLES:
+        return st
+    return "simple" if float(m.get("body_motion", 1.0)) > 0 else "off"
+
+
+def _style_used(m: dict) -> str:
+    """The style actually made: the AI styles need their install, else the simple warp."""
+    st = body_style(m)
+    return "simple" if st.startswith("ai_") and not motion_installed() else st
+
+
 def _body_wanted(eng: str, m: dict) -> bool:
     """Body movement needs the renderer's videos to be the whole picture."""
-    return float(m.get("body_motion", 1.0)) > 0 and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True)))
+    return _style_used(m) != "off" and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True)))
 
 
 def _body_sig(aid: str, eng: str, m: dict) -> str:
@@ -121,12 +145,37 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
         t = int(os.path.getmtime(idle_path(aid, eng)))
     except OSError:
         t = 0
-    return f"v{body.VERSION}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
+    st = _style_used(m)
+    extra = f"|seed{int(m.get('body_seed', 1))}" if st.startswith("ai_") else ""
+    return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
 
 
 def _body_fresh(aid: str, eng: str, m: dict) -> bool:
     return (os.path.isfile(body_path(aid, eng)) and os.path.isfile(mask_path(aid, eng))
             and m.get(f"body_sig_{eng}") == _body_sig(aid, eng, m))
+
+
+FACE_VERSION = 1    # bump to look for faces again after a detector change
+
+
+_face_lock = threading.Lock()
+
+
+def face(aid: str) -> list[int] | None:
+    """Where the face is in the avatar's picture, found once and kept."""
+    with _face_lock:
+        return _face(aid)
+
+
+def _face(aid: str) -> list[int] | None:
+    m = _meta(aid)
+    if m.get("face_v") != FACE_VERSION:
+        f = faces.find(image_path(aid))
+        m = _meta(aid)
+        m["face"], m["face_v"] = f, FACE_VERSION
+        _save_meta(aid, m)
+        log.info(f"avatar {aid}: face at {f}" if f else f"avatar {aid}: no face found; the renderer will look itself")
+    return m.get("face")
 
 
 def _status_key(eng: str) -> str:
@@ -143,20 +192,45 @@ def _idle_sig(eng: str) -> str:
 
 
 def _idle_fresh(aid: str, eng: str, m: dict) -> bool:
-    return os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)
+    if not (os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)):
+        return False
+    # FlashHead animates a square around the face: a loop made for another face position is out of date
+    return eng != "flashhead" or m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face")
+
+
+_meta_lock = threading.Lock()   # the worker and web requests read and write meta.json at the same time
 
 
 def _meta(aid: str) -> dict:
     p = os.path.join(_dir(aid), "meta.json")
-    if os.path.exists(p):
-        with open(p, "r", encoding="utf-8") as f:
-            return json.load(f)
+    with _meta_lock:
+        for i in range(40):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except FileNotFoundError:
+                return {}
+            except PermissionError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
     return {}
 
 
 def _save_meta(aid: str, meta: dict):
-    with open(os.path.join(_dir(aid), "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
+    """Write the whole file, then swap it in (a crash never leaves half of it)."""
+    p = os.path.join(_dir(aid), "meta.json")
+    with _meta_lock:
+        for i in range(40):   # a virus scanner may hold either file for a moment
+            try:
+                with open(p + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(meta, f, indent=2)
+                os.replace(p + ".tmp", p)
+                return
+            except PermissionError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
 
 
 def get(aid: str) -> dict | None:
@@ -174,7 +248,8 @@ def get(aid: str) -> dict | None:
     body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, eng, m)
     bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
-            "body_motion": m.get("body_motion", 1.0), "created": m.get("created", 0),
+            "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_style_used": _style_used(m),
+            "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
             "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending",
@@ -218,7 +293,8 @@ def _prepare_image(src: str, dst: str):
     img.save(dst, "PNG")
 
 
-def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None = None) -> dict:
+def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None = None,
+        style: str = "simple") -> dict:
     aid = aid or ("a_" + uuid.uuid4().hex[:8])
     os.makedirs(_dir(aid), exist_ok=True)
     try:
@@ -227,13 +303,14 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
         shutil.rmtree(_dir(aid), ignore_errors=True)
         raise
     _save_meta(aid, {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
+                     "body_style": style if style in BODY_STYLES else "simple", "body_seed": 1,
                      _status_key(engine()): "pending"})
     queue_idle(aid)
     return get(aid)
 
 
 def update(aid: str, name: str | None = None, head_motion: float | None = None,
-           body_motion: float | None = None) -> dict | None:
+           body_motion: float | None = None, style: str | None = None, new_take: bool = False) -> dict | None:
     m = _meta(aid)
     regen = False
     if name is not None:
@@ -244,6 +321,12 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
     rebody = body_motion is not None and float(body_motion) != float(m.get("body_motion", 1.0))
     if rebody:
         m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
+    if style in BODY_STYLES and style != body_style(m):
+        m["body_style"] = style
+        rebody = True
+    if new_take:   # the AI styles: another random seed, another take
+        m["body_seed"] = int(m.get("body_seed", 1)) + 1
+        rebody = True
     _save_meta(aid, m)
     if rebody and not (regen and engine() == "ditto"):
         queue_body(aid)
@@ -327,13 +410,15 @@ def _make_idle(aid: str, eng: str) -> bool:
         tmp = idle_path(aid, eng) + ".tmp.mp4"
         r = httpx.post(p.url + "/idle", timeout=1800, json={
             "image_path": image_path(aid), "out_path": tmp,
-            "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0))})
+            "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0)),
+            "face": face(aid)})
         if r.status_code != 200:
             raise RuntimeError(r.text[:300])
         os.replace(tmp, idle_path(aid, eng))
         m = _meta(aid)
         m[key] = "ready"
         m[f"idle_sig_{eng}"] = _idle_sig(eng)
+        m[f"idle_face_{eng}"] = m.get("face")
         _save_meta(aid, m)
         log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
         return True
@@ -353,19 +438,24 @@ def _make_body(aid: str, eng: str):
         m = _meta(aid)
         m[key] = "rendering"
         _save_meta(aid, m)
-        face = {}
-        try:   # where the face is, and the area the renderer changes (FlashHead's square)
+        mine = face(aid)
+        info = {}
+        try:   # the area the renderer changes (FlashHead's square), and its own face search if we found none
             p.ensure(wait=True)
-            r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid)})
+            r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid), "face": mine})
             if r.status_code == 200:
-                face = r.json()
+                info = r.json()
         except Exception as e:
             log.warning(f"body loop for {aid}: no face position from {LABELS[eng]} ({e}); estimating it")
         t0 = time.time()
         sig = _body_sig(aid, eng, m)
-        body.build(image_path(aid), idle_path(aid, eng), body_path(aid, eng), mask_path(aid, eng),
-                   float(m.get("body_motion", 1.0)), face=face.get("face"), region=face.get("region"),
-                   log=lambda s: log.info(f"avatar {aid}: {s}"))
+        st = _style_used(m)
+        if st == "simple":
+            body.build(image_path(aid), idle_path(aid, eng), body_path(aid, eng), mask_path(aid, eng),
+                       float(m.get("body_motion", 1.0)), face=mine or info.get("face"), region=info.get("region"),
+                       log=lambda s: log.info(f"avatar {aid}: {s}"))
+        else:
+            _make_ai_body(aid, eng, m, st, mine or info.get("face"), info.get("region"))
         m = _meta(aid)
         m[key] = "ready"
         m[f"body_sig_{eng}"] = sig
@@ -379,8 +469,48 @@ def _make_body(aid: str, eng: str):
             _save_meta(aid, m)
 
 
+def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region):
+    """Run the AI movement engine (a separate process, once; it frees its GPU memory when done)."""
+    import subprocess
+    from PIL import Image
+    img = Image.open(image_path(aid)).convert("RGB")
+    changed = body.analyse(img, idle_path(aid, eng), face_box, region)
+    work = os.path.join(paths.TMP, f"motion_{aid}_{eng}")
+    os.makedirs(work, exist_ok=True)
+    Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
+    job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
+           "style": style, "strength": float(m.get("body_motion", 1.0)) or 1.0, "seed": int(m.get("body_seed", 1)),
+           "out": body_path(aid, eng)}
+    with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
+        json.dump(job, f)
+    log.info(f"avatar {aid}: AI body movement ({style}) started; this takes one to a few minutes")
+    with open(os.path.join(paths.LOGS, "motion.log"), "a", encoding="utf-8", errors="replace") as lf:
+        r = subprocess.run([MOTION_PY, os.path.join(paths.ENGINES, "motion", "motion_engine.py"), os.path.join(work, "job.json")],
+                           stdout=lf, stderr=subprocess.STDOUT, timeout=3600, cwd=os.path.join(paths.ENGINES, "motion"),
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise RuntimeError(f"the AI movement engine failed (exit {r.returncode}); see data\\logs\\motion.log")
+    body.save_mask(changed, img.size, mask_path(aid, eng))
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def _scan_faces():
+    """Find the faces of avatars added before vidcomp looked for them itself
+    (in the background: the first time also downloads the detector)."""
+    todo = [a["id"] for a in list_all() if _meta(a["id"]).get("face_v") != FACE_VERSION]
+    if not todo:
+        return
+    for aid in todo:
+        try:
+            face(aid)
+        except Exception as e:
+            log.warning(f"avatar {aid}: face search failed: {e}")
+    _queue_stale()
+
+
 def start_background():
     _queue_stale()
+    threading.Thread(target=_scan_faces, daemon=True).start()
     threading.Thread(target=_idle_worker, daemon=True).start()
 
     if wanted_engine() != engine():
@@ -411,10 +541,8 @@ def restart():
 
 def _queue_stale():
     """Queue the avatars whose idle or body loop is missing or out of date."""
-    for a in list_all():
-        if a["idle_status"] != "ready":
-            queue_idle(a["id"])
-        elif a["body_status"] not in ("ready", "off"):
+    for a in list_all():   # the worker checks what is out of date, so these never force a re-render
+        if a["idle_status"] != "ready" or a["body_status"] not in ("ready", "off"):
             queue_body(a["id"])
 
 
@@ -439,7 +567,8 @@ def status() -> dict:
             "ready": bool(h and h.get("ok")), "loading": bool(h and h.get("loading")) or (p.running() and not h),
             "error": (h or {}).get("error") or p.error, "decoder": (h or {}).get("decoder"),
             "fps": (h or {}).get("fps", 0.0), "gpu": (h or {}).get("gpu"),
-            "engines": {n: {"label": LABELS[n], "installed": q.installed()} for n, q in PROCS.items()}}
+            "engines": {n: {"label": LABELS[n], "installed": q.installed()} for n, q in PROCS.items()},
+            "motion_installed": motion_installed()}
 
 
 def _half_rate() -> bool:
@@ -474,7 +603,8 @@ def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dic
     a = get(aid) or (list_all() or [None])[0]
     if a is None:
         raise RuntimeError("no avatar image available")
-    req = {"audio_path": wav_path, "image_path": image_path(a["id"]), "out_path": out_path, "mux_audio": True}
+    req = {"audio_path": wav_path, "image_path": image_path(a["id"]), "out_path": out_path, "mux_audio": True,
+           "face": face(a["id"])}
     if eng == "ditto":
         req.update(head_motion=float(a.get("head_motion", 1.0)),
                    sampling_timesteps=int(_cfg().get("sampling_timesteps", 50)), half_rate=_half_rate())

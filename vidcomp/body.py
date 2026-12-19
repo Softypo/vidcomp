@@ -61,7 +61,7 @@ def _fill_spans(b: np.ndarray) -> np.ndarray:
     return out
 
 
-def changed_area(image, idle_video: str, region=None) -> np.ndarray:
+def changed_area(image, idle_video: str | None, region=None) -> np.ndarray:
     """Boolean map (low resolution) of where the renderer changes the picture:
     the renderer's own region if it reports one (FlashHead's square), else the
     pixels its idle loop moves (DITTO: head and hair)."""
@@ -155,24 +155,29 @@ def _fields(size, cx, chin, fw):
 
 
 def _motion(i: int, n: int):
-    """Breath (0..1) and the two arm angles (radians per unit) for frame i of n."""
+    """Breath (0..1) and the two arm angles (radians per unit) for frame i of n:
+    two breaths per loop, the arms sway once."""
     a = 2 * math.pi * i / n
-    breath = (1 - math.cos(2 * a)) / 2               # two breaths per loop
+    breath = (1 - math.cos(2 * a)) / 2
     breath = breath ** 1.3                           # linger out, quicker in
     left = math.sin(a + 0.4) + 0.25 * math.sin(2 * a + 1.3)
     right = math.sin(a + 2.2) + 0.25 * math.sin(2 * a + 0.2)
     return breath, left, right
 
 
-def build(image_path: str, idle_video: str, out_video: str, out_mask: str, strength: float = 1.0,
-          face=None, region=None, log=lambda m: None) -> dict:
-    import torch
-    import torch.nn.functional as F
-    from PIL import Image
-    img = Image.open(image_path).convert("RGB")
+def motion_one_breath(i: int, n: int):
+    """One breath and one sway per loop (the AI-over-warp loop is 5 s)."""
+    a = 2 * math.pi * i / n
+    return ((1 - math.cos(a)) / 2) ** 1.3, math.sin(a + 0.4), math.sin(a + 2.2)
+
+
+def analyse(img, idle_video: str | None, face=None, region=None) -> np.ndarray:
+    """The changed-area map for a picture (see changed_area), always
+    including the whole head around a found face (the jaw moves more in
+    speech than at rest)."""
     W, H = img.size
     changed = changed_area(img, idle_video, region)
-    if face:   # always include the whole head around a found face (the jaw moves more in speech than at rest)
+    if face:
         x, y, fw, fh = face
         sc = changed.shape[1] / W
         y0, y1 = max(0, int((y - 0.55 * fh) * sc)), math.ceil((y + 1.3 * fh) * sc)
@@ -180,13 +185,27 @@ def build(image_path: str, idle_video: str, out_video: str, out_mask: str, stren
         changed[y0:y1, x0:x1] = True
     if changed.mean() < 0.003:
         raise ValueError("could not find the area the renderer animates (no face found, and the idle loop barely moves)")
-    over, weight = _masks(changed, (W, H))
-    # the overlay mask: white, alpha = coverage, at the working resolution (the browser scales it)
+    return changed
+
+
+def save_mask(changed: np.ndarray, size, path: str):
+    """The overlay mask: white, alpha = where the renderer's videos show, at
+    the working resolution (the browser scales it)."""
+    from PIL import Image
+    over, _ = _masks(changed, size)
     rgba = np.zeros(over.size[::-1] + (4,), np.uint8)
     rgba[..., :3] = 255
     rgba[..., 3] = np.asarray(over)
-    Image.fromarray(rgba, "RGBA").save(out_mask + ".tmp.png")
+    Image.fromarray(rgba, "RGBA").save(path + ".tmp.png")
+    os.replace(path + ".tmp.png", path)
 
+
+def warp_frames(img, changed: np.ndarray, face, strength: float, n: int, motion=_motion):
+    """The picture breathing: n frames (uint8 H x W x 3) of a seamless loop."""
+    import torch
+    import torch.nn.functional as F
+    W, H = img.size
+    _, weight = _masks(changed, (W, H))
     cx, chin, fw = _geometry(face, changed, (W, H))
     breath, arm_l, arm_r = _fields((W, H), cx, chin, fw)
     k = float(strength)
@@ -195,39 +214,62 @@ def build(image_path: str, idle_video: str, out_video: str, out_mask: str, stren
     base = [torch.from_numpy(f * weight) for f in (breath * amp_breath, arm_l * amp_arm, arm_r * amp_arm)]
     src = torch.from_numpy(np.asarray(img, np.float32)).permute(2, 0, 1)[None]
     gy, gx = torch.meshgrid(torch.arange(H, dtype=torch.float32), torch.arange(W, dtype=torch.float32), indexing="ij")
+    with torch.no_grad():
+        for i in range(n):
+            b, l, r = motion(i, n)
+            d = base[0] * b + base[1] * l + base[2] * r          # (2, H, W): where each pixel moves to
+            # sample each output pixel from where it came from (small motions: -d is close enough)
+            grid = torch.stack([(gx - d[0]) / (W - 1) * 2 - 1, (gy - d[1]) / (H - 1) * 2 - 1], -1)[None]
+            out = F.grid_sample(src, grid, mode="bicubic", padding_mode="border", align_corners=True)
+            yield out[0].clamp(0, 255).round().byte().permute(1, 2, 0).contiguous().numpy()
 
-    n = FPS * LOOP_SECONDS
-    tmp = out_video + ".tmp.mp4"
-    ow, oh = W // 2 * 2, H // 2 * 2
-    p = subprocess.Popen([_ffmpeg(), "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                          "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-vf", f"scale={ow}:{oh}",
-                          "-c:v", "libx264", "-preset", "veryfast", *X264, "-pix_fmt", "yuv420p",
-                          "-movflags", "+faststart", tmp], stdin=subprocess.PIPE,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    try:
-        with torch.no_grad():
-            for i in range(n):
-                b, l, r = _motion(i, n)
-                d = base[0] * b + base[1] * l + base[2] * r          # (2, H, W): where each pixel moves to
-                # sample each output pixel from where it came from (small motions: -d is close enough)
-                sx = (gx - d[0]) / (W - 1) * 2 - 1
-                sy = (gy - d[1]) / (H - 1) * 2 - 1
-                grid = torch.stack([sx, sy], -1)[None]
-                out = F.grid_sample(src, grid, mode="bicubic", padding_mode="border", align_corners=True)
-                p.stdin.write(out[0].clamp(0, 255).round().byte().permute(1, 2, 0).contiguous().numpy().tobytes())
-        p.stdin.close()
-        if p.wait() != 0:
+
+class Encoder:
+    """Frames (uint8 H x W x 3) to an H.264 MP4, written to path only when complete."""
+
+    def __init__(self, path: str, w: int, h: int, fps: float = FPS):
+        self.path, self.tmp = path, path + ".tmp.mp4"
+        self.p = subprocess.Popen([_ffmpeg(), "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                                   "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-vf", f"scale={w // 2 * 2}:{h // 2 * 2}",
+                                   "-c:v", "libx264", "-preset", "veryfast", *X264, "-pix_fmt", "yuv420p",
+                                   "-movflags", "+faststart", self.tmp], stdin=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def write(self, frame: np.ndarray):
+        self.p.stdin.write(np.ascontiguousarray(frame).tobytes())
+
+    def close(self):
+        self.p.stdin.close()
+        if self.p.wait() != 0:
             raise RuntimeError("ffmpeg failed to encode the body loop")
+        os.replace(self.tmp, self.path)
+
+    def abort(self):
+        self.p.kill()
+        try:
+            os.remove(self.tmp)
+        except OSError:
+            pass
+
+
+def build(image_path: str, idle_video: str, out_video: str, out_mask: str, strength: float = 1.0,
+          face=None, region=None, log=lambda m: None) -> dict:
+    """The simple body loop: the picture warped (no model), 10 s."""
+    from PIL import Image
+    img = Image.open(image_path).convert("RGB")
+    W, H = img.size
+    changed = analyse(img, idle_video, face, region)
+    enc = Encoder(out_video, W, H)
+    try:
+        for f in warp_frames(img, changed, face, strength, FPS * LOOP_SECONDS):
+            enc.write(f)
+        enc.close()
     except BaseException:
-        p.kill()
-        for f in (tmp, out_mask + ".tmp.png"):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        enc.abort()
         raise
-    os.replace(tmp, out_video)
-    os.replace(out_mask + ".tmp.png", out_mask)
+    save_mask(changed, (W, H), out_mask)
+    _, weight = _masks(changed, (W, H))
     moved = float((weight > 0.01).mean())
+    fw = _geometry(face, changed, (W, H))[2]
     log(f"body loop: face width {fw:.0f} px, {moved:.0%} of the picture moves")
     return {"moved": round(moved, 3), "face_width": round(fw)}

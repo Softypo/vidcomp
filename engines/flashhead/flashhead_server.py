@@ -18,6 +18,8 @@ Endpoints
   POST /prepare  JSON          {image_path}  load an avatar ahead of time
   POST /face     JSON          {image_path}  -> {face, region, full_frame}: where the face
                                is, and the square of the picture the videos change
+  Every request with image_path also takes face: [x, y, w, h], where the app
+  found the face; without it the server looks with OpenCV.
 """
 from __future__ import annotations
 
@@ -291,12 +293,14 @@ class FlashHead:
         log(f"model loaded in {time.time() - t0:.1f}s")
 
     # -- avatar image -------------------------------------------------------
-    def _use_image(self, image_path):
-        key = (os.path.abspath(image_path), os.path.getmtime(image_path))
+    def _use_image(self, image_path, face=None):
+        """face: [x, y, w, h] from the app (it has a better detector, which
+        also finds anime faces); without it, OpenCV looks for the face."""
+        key = (os.path.abspath(image_path), os.path.getmtime(image_path), tuple(face or ()))
         if key == self.image_key:
             return
         img = ImageOps.exif_transpose(Image.open(image_path)).convert("RGB")
-        box = face_box(img, find_face(img))
+        box = face_box(img, face or find_face(img))
         left, top, side = box
         crop = img.crop((left, top, left + side, top + side)).resize((self.size, self.size), Image.LANCZOS)
         fhp.get_cond_image_dict = lambda *_a, **_k: {"avatar": crop}
@@ -357,14 +361,14 @@ class FlashHead:
                 writer.write(frames)
         return t_gen
 
-    def render(self, audio_path, image_path, out_path, mux_audio=True, continue_motion=False):
+    def render(self, audio_path, image_path, out_path, mux_audio=True, continue_motion=False, face=None):
         audio, _ = librosa.load(audio_path, sr=SR)
         audio = audio.astype(np.float32)
         n = max(1, int(np.ceil(len(audio) / SR * FPS)))
         with self.lock:
             t0 = time.time()
             same_avatar = self.image_key is not None and self.image_key[0] == os.path.abspath(image_path)
-            self._use_image(image_path)
+            self._use_image(image_path, face)
             w = Writer(out_path, self.place.w, self.place.h, audio_path if mux_audio else None)
             try:
                 t_gen = self._generate(audio, w, n, continue_motion=continue_motion and same_avatar)
@@ -376,13 +380,13 @@ class FlashHead:
                 self.fps = fps if self.fps == 0 else 0.7 * self.fps + 0.3 * fps
             return {"ok": True, "frames": w.frames, "seconds": round(dt, 2), "fps": round(fps, 1)}
 
-    def idle(self, image_path, out_path, seconds=8.0):
+    def idle(self, image_path, out_path, seconds=8.0, face=None):
         """A calm, closed-mouth loop: half the length is generated from
         silence, then played back reversed, so the loop has no seam."""
         half = max(1, int(seconds * FPS / 2))
         with self.lock:
             t0 = time.time()
-            self._use_image(image_path)
+            self._use_image(image_path, face)
             keep = []
             self._generate(np.zeros(half * SR // FPS, dtype=np.float32), None, half, keep=keep)
             fwd = np.concatenate(keep)[:half]
@@ -419,16 +423,19 @@ class RenderReq(BaseModel):
     out_path: str
     mux_audio: bool = True
     continue_motion: bool = False
+    face: list[int] | None = None
 
 
 class IdleReq(BaseModel):
     image_path: str
     out_path: str
     seconds: float = 8.0
+    face: list[int] | None = None
 
 
 class PrepareReq(BaseModel):
     image_path: str
+    face: list[int] | None = None
 
 
 class PrefetchReq(BaseModel):
@@ -457,7 +464,7 @@ def render(req: RenderReq):
         if not os.path.isfile(p):
             raise HTTPException(400, f"file not found: {p}")
     try:
-        return fh.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.continue_motion)
+        return fh.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.continue_motion, req.face)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
@@ -474,7 +481,7 @@ def idle(req: IdleReq):
     if not os.path.isfile(req.image_path):
         raise HTTPException(400, f"file not found: {req.image_path}")
     try:
-        return fh.idle(req.image_path, req.out_path, req.seconds)
+        return fh.idle(req.image_path, req.out_path, req.seconds, req.face)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
@@ -487,7 +494,7 @@ def face(req: PrepareReq):
     if not os.path.isfile(req.image_path):
         raise HTTPException(400, f"file not found: {req.image_path}")
     img = ImageOps.exif_transpose(Image.open(req.image_path)).convert("RGB")
-    f = find_face(img)
+    f = req.face or find_face(img)
     left, top, side = face_box(img, f)
     full = STATE["full_frame"]
     return {"face": list(f) if f else None, "full_frame": full,

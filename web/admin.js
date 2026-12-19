@@ -205,7 +205,18 @@ const TABS = {
                  f.install && f.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
                    h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/flashhead/install", { method: "POST" })) },
                      f.install && f.install.state === "failed" ? "Retry install" : "Install FlashHead"))],
-            f.install && f.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, f.install.log.slice(-8).join("\n")) : null)),
+            f.install && f.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, f.install.log.slice(-8).join("\n")) : null),
+          h("div", { class: "card" }, h("h3", {}, "AI body movement"),
+            s.motion.installed
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), pill(true, "installed")),
+                 h("p", { class: "muted small" }, "Choose a style per avatar in ", h("a", { href: "#avatars" }, "Avatars"), ". It runs once per avatar, then exits.")]
+              : [h("p", { class: "muted small" }, "Optional. An AI video model (LTX-Video 2B) makes each avatar's body breathe and move naturally around the talking face. " +
+                   "It runs once per avatar (one to a few minutes, about 9 GB of GPU memory, less if it has to share), not while talking. Downloads about 6 GB. " +
+                   "Free to use for people and companies under $10M yearly revenue (LTX-Video Open Weights License)."),
+                 s.motion.install && s.motion.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
+                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/motion/install", { method: "POST" })) },
+                     s.motion.install && s.motion.install.state === "failed" ? "Retry install" : "Install AI body movement"))],
+            s.motion.install && s.motion.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, s.motion.install.log.slice(-8).join("\n")) : null)),
         h("h2", {}, "Log"),
         h("div", { class: "logbox", id: "logbox" }, s.logs.map((l) => h("div", { class: l.level }, `${l.t}  ${l.msg}`))),
         h("p", { class: "muted small" }, "Full logs are in the data\\logs folder."),
@@ -298,17 +309,25 @@ const TABS = {
     const boot = await api("/api/bootstrap").catch(() => ({}));
     const fhInstalled = !!boot.avatar?.engines?.flashhead?.installed;
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
-    const up = { name: "", head_motion: 1.0 };
+    const motionOk = !!boot.avatar?.motion_installed;
+    const ni = motionOk ? "" : " (not installed)";
+    const STYLES = [["off", "Off"], ["simple", "Simple"], ["ai_warp", "AI over simple" + ni],
+      ["ai_calm", "AI calm" + ni], ["ai_lively", "AI lively" + ni]];
+    const styleHelp = "Simple: gentle breathing, made in seconds. AI over simple: the same breathing redrawn by AI, good for drawings too. " +
+      "AI calm / AI lively: natural movement, best for photos (5 s / 10 s loops). " +
+      (motionOk ? "AI styles take one to a few minutes per avatar." : "AI styles need the optional install on the Status page; until then they use Simple.");
+    const up = { name: "", head_motion: 1.0, body_style: "simple" };
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
     main.replaceChildren(
       h("h1", {}, "Avatars"),
       h("p", { class: "lead" }, "Any portrait photo or drawing with a clearly visible face, looking roughly at the camera. Each avatar gets a short idle loop rendered once."),
       h("div", { class: "card" }, h("h3", {}, "Add an avatar"),
         h("div", { class: "form" }, field("Image", file), field("Name", text(up, "name", { placeholder: "e.g. Ava" })),
-          field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), dittoOnly("0 = still, 1 = natural, 2 = lively"))),
+          field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), dittoOnly("0 = still, 1 = natural, 2 = lively")),
+          field("Body movement", select(up, "body_style", STYLES), styleHelp)),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           if (!file.files[0]) throw new Error("choose an image");
-          const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion);
+          const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion); fd.append("body_style", up.body_style);
           await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
         }) }, "Upload"))),
       list,
@@ -351,7 +370,8 @@ const TABS = {
     const draw = async () => {
       const items = await api("/api/avatars");
       list.replaceChildren(...items.map((a) => {
-        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion ?? 1 };
+        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple" };
+        const isAi = m.body_style.startsWith("ai_");
         const bodyBusy = a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering");
         const [pill, pillText] = a.idle_status === "error" ? ["bad", "idle failed"]
           : a.idle_status !== "ready" ? ["warn", "rendering idle..."]
@@ -363,12 +383,16 @@ const TABS = {
             h("span", { class: "pill " + pill }, pillText)),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)")), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
-          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Body movement"), range(m, "body_motion", 0, 2, 0.1, (v) => (v ? v.toFixed(1) : "off")),
-            h("div", { class: "help" }, "Breathing and a slight sway of the arms around the talking face. 0 = off." +
-              (av.engine === "flashhead" && av.flashhead?.full_frame === false ? " Needs Picture: the whole picture." : ""))),
+          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Body movement"), select(m, "body_style", STYLES),
+            av.engine === "flashhead" && av.flashhead?.full_frame === false ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
+          m.body_style === "simple" || m.body_style === "ai_warp"
+            ? h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Movement strength"), range(m, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1)))
+            : null,
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
+            isAi && motionOk ? h("button", { title: "Make the AI body movement again with another random take",
+              onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: { ...m, new_take: true } }); toast("Making a new take..."); draw(); }) }, "New take") : null,
             h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${a.name}?`)) { await api(`/api/avatars/${a.id}`, { method: "DELETE" }); draw(); } } }, "Delete")));
       }));
       return items.some((a) => (a.idle_status !== "ready" && a.idle_status !== "error") ||

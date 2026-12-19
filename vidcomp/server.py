@@ -252,13 +252,14 @@ def list_avatars():
 
 
 @app.post("/api/avatars")
-async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_motion: float = Form(1.0)):
+async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_motion: float = Form(1.0),
+                     body_style: str = Form("simple")):
     tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(image.filename or '')[1]}")
     with open(tmp, "wb") as f:
         f.write(await image.read())
     try:
         return await run_in_threadpool(avatars.add, tmp, name or os.path.splitext(image.filename or "Avatar")[0],
-                                       head_motion)
+                                       head_motion, None, body_style)
     except ValueError as e:
         raise HTTPException(400, str(e))
     finally:
@@ -273,7 +274,8 @@ async def edit_avatar(aid: str, request: Request):
     if avatars.get(aid) is None:
         raise HTTPException(404, "unknown avatar")
     d = await request.json()
-    return avatars.update(aid, d.get("name"), d.get("head_motion"), d.get("body_motion"))
+    return avatars.update(aid, d.get("name"), d.get("head_motion"), d.get("body_motion"), d.get("body_style"),
+                          bool(d.get("new_take")))
 
 
 @app.delete("/api/avatars/{aid}")
@@ -520,6 +522,7 @@ def status():
                       "install": _install_jobs.get("omnivoice")},
         "flashhead": {"installed": avatars.FLASHHEAD.installed(), "in_use": avatars.engine() == "flashhead",
                       "install": _install_jobs.get("flashhead")},
+        "motion": {"installed": avatars.motion_installed(), "install": _install_jobs.get("motion")},
         "logs": list(RING)[-80:],
     }
 
@@ -552,6 +555,9 @@ def _install_steps(name: str) -> list[tuple[str, list[str]]]:
     sync = [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, name)]
     if name == "omnivoice":
         return [("Installing OmniVoice", sync)]
+    if name == "motion":
+        return [("Installing the AI movement packages", sync),
+                ("Downloading the AI movement model (about 6 GB)", setup + ["motion-model"])]
     return [("Downloading the FlashHead source", setup + ["flashhead-src"]),
             ("Installing the FlashHead packages", sync),
             ("Downloading the FlashHead model (about 8 GB)", setup + ["flashhead-models"])]
@@ -561,6 +567,7 @@ _INSTALL_DONE = {
     "omnivoice": "Installed. The model (about 3 GB) downloads on first use.",
     "flashhead": "Installed. Choose FlashHead in Settings > Avatars; its first start compiles it for your GPU "
                  "(a few minutes).",
+    "motion": "Installed. Choose an AI body movement style for an avatar in Settings > Avatars.",
 }
 
 
@@ -598,6 +605,8 @@ def install_engine(name: str):
             job["state"] = "done"
             job["log"].append(_INSTALL_DONE[name])
             log.info(f"{name} installed")
+            if name == "motion":   # avatars set to an AI style used the simple warp until now
+                avatars._queue_stale()
         except Exception as ex:
             job["state"] = "failed"
             job["log"].append(str(ex))

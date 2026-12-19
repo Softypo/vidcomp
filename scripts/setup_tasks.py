@@ -5,6 +5,7 @@
     python scripts/setup_tasks.py omnivoice-model download the OmniVoice model
     python scripts/setup_tasks.py flashhead-src   download the SoulX-FlashHead source (pinned commit)
     python scripts/setup_tasks.py flashhead-models download FlashHead Lite + wav2vec2 (about 8 GB)
+    python scripts/setup_tasks.py motion-model    download LTX-Video 2B distilled for AI body movement (6 GB)
     python scripts/setup_tasks.py password        create the admin password if none is set
     python scripts/setup_tasks.py set KEY VALUE   set a config value, e.g. avatar.decoder pytorch
     python scripts/setup_tasks.py icon            build web/icon.ico for the shortcut
@@ -137,6 +138,11 @@ def models():
     from faster_whisper.utils import download_model
     retry(lambda: download_model("large-v3-turbo"), "Whisper download")
 
+    say("face detection model (44 MB; skipped if already downloaded)")
+    sys.path.insert(0, ROOT)
+    from vidcomp import faces
+    retry(faces.download, "face detection model download")
+
     say("Kokoro voice model (330 MB; skipped if already downloaded)")
     retry(lambda: snapshot_download("hexgrad/Kokoro-82M",
                                     allow_patterns=["config.json", "kokoro-v1_0.pth", "voices/a*.pt", "voices/b*.pt"]),
@@ -149,6 +155,38 @@ def omnivoice_model():
     say("OmniVoice model (3 GB; skipped if already downloaded)")
     retry(lambda: snapshot_download("k2-fsa/OmniVoice"), "OmniVoice download")
     say("OmniVoice model ready")
+
+
+MOTION_DIR = os.path.join(ROOT, "engines", "motion")
+MOTION_HF = "Lightricks/LTX-Video"
+MOTION_REV = "8984fa25007f376c1a299016d0957a37a2f797bb"
+MOTION_FILE = "ltxv-2b-0.9.8-distilled.safetensors"
+MOTION_SHA256 = "76aa8c4786af752fa6f951947129d5290c3c6c0b2fadcadea6b5e114ae2cad8f"
+
+
+def motion_model():
+    """LTX-Video 2B 0.9.8 distilled (6 GB) for AI body movement."""
+    import hashlib
+    from huggingface_hub import hf_hub_download
+    ck = os.path.join(MOTION_DIR, "checkpoints")
+    dst = os.path.join(ck, MOTION_FILE)
+    if os.path.isfile(dst):
+        say("AI movement model already present")
+        return
+    say("downloading the AI movement model (LTX-Video 2B distilled, about 6 GB)")
+    dl = os.path.join(ck, "dl")
+    p = retry(lambda: hf_hub_download(MOTION_HF, MOTION_FILE, revision=MOTION_REV, local_dir=dl), "AI movement model download")
+    say("checking the download")
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != MOTION_SHA256:
+        os.remove(p)
+        raise RuntimeError("the AI movement model download is corrupted (checksum mismatch); try again")
+    os.replace(p, dst)
+    shutil.rmtree(dl, ignore_errors=True)
+    say("AI movement model ready")
 
 
 def flashhead_models():
@@ -270,6 +308,8 @@ if __name__ == "__main__":
             flashhead_src()
         elif cmd == "flashhead-models":
             flashhead_models()
+        elif cmd == "motion-model":
+            motion_model()
         elif cmd == "password":
             password()
         elif cmd == "set":

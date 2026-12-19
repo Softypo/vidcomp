@@ -7,11 +7,13 @@
 #   install.bat                 normal install (asks about optional parts)
 #   install.bat -OmniVoice      also install OmniVoice (voice cloning)
 #   install.bat -FlashHead      also install FlashHead (alternative avatar renderer)
+#   install.bat -BodyAI         also install AI body movement (LTX-Video, 6 GB)
 #   install.bat -Unattended     no questions (optional parts skipped unless named)
 
 param(
     [switch]$OmniVoice,
     [switch]$FlashHead,
+    [switch]$BodyAI,
     [switch]$Unattended,
     [switch]$NoShortcut,
     [switch]$NoStart
@@ -271,6 +273,22 @@ if ($wantFlash -or $flashInstalled) {
             Write-Warn 'the FlashHead test failed (details in data\logs\flashhead-selftest.log); DITTO still works. Choose the renderer in Settings > Avatars.'
         }
     }
+}
+
+$MotionDir = Join-Path $Root 'engines\motion'
+$motionInstalled = Test-Path (Join-Path $MotionDir '.venv\Scripts\python.exe')
+$wantMotion = $BodyAI.IsPresent
+if (-not $wantMotion -and -not $Unattended -and -not $motionInstalled) {
+    Write-Host ''
+    Write-Host '      Optional: AI body movement makes the body around the talking face breathe and move'
+    Write-Host '      naturally (LTX-Video 2B, made once per avatar in one to a few minutes). About 6 GB;'
+    Write-Host '      you can also add it later from Settings > Status.'
+    $a = Read-Host '      Install AI body movement now? [y/N]'
+    $wantMotion = $a -match '^(y|yes)$'
+}
+if ($wantMotion -or $motionInstalled) {
+    Invoke-Tool 'Installing AI body movement' $Uv @('sync', '--frozen', '--project', $MotionDir)
+    Invoke-Tool 'Downloading the AI body movement model' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'motion-model')
 }
 
 $info = & $Py (Join-Path $Root 'scripts\setup_tasks.py') password

@@ -146,8 +146,9 @@ the lip sync is unaffected. This adds about a tenth of a second per sentence.
 
 ### Avatars
 
-Add any portrait (photo or drawing, face clearly visible, looking roughly at the camera) under *Settings >
-Avatars*. vidcomp renders a short idle loop for it once, then animates each reply.
+Add any portrait (photo, painting, drawing or anime, face clearly visible, looking roughly at the camera) under
+*Settings > Avatars*. vidcomp finds the face with a small detector that also knows anime and cartoon faces
+(44 MB, downloaded at install or on first use), renders a short idle loop once, then animates each reply.
 
 Two renderers can animate the face. Choose one under *Settings > Avatars > Renderer*:
 
@@ -172,11 +173,27 @@ frame is upscaled with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)'s c
 resolution. It costs about 60 ms per frame on an RTX 3060 and much less on faster cards.
 
 **Body movement.** Pictures that show more than the face (half or full body) can breathe: after the idle loop,
-vidcomp makes a 10-second loop of the whole picture in which the chest rises and falls twice and the arms sway
-slightly, by gently warping the picture itself (no AI model, about 15 seconds of processor time per avatar). The
-renderer's videos play on top of it, cut out around the head with a soft edge; the area under them never moves,
-so the two always line up. Each avatar has a *Body movement* slider (0 = off, 1 = subtle, 2 = stronger). The warp
-does not know where the body ends, so background right next to the arms and chest moves along a little. With
+vidcomp makes a loop of the whole picture with the body moving. The renderer's videos play on top of it, cut out
+around the head with a soft edge; the area under them never moves, so the two always line up. Choose a style when
+you upload an avatar, or later on its card in Settings > Avatars:
+
+| Style | What it does | Made in |
+|---|---|---|
+| Off | The picture stays still around the face | |
+| Simple | The chest rises and falls and the arms sway slightly, by gently warping the picture (no AI model). 10-second loop | about 15 s, processor |
+| AI over simple | The same breathing, redrawn by an AI video model so cloth and skin move naturally. Works well for drawings and anime too. 5-second loop | 1 to 2 min, GPU |
+| AI calm | The AI model's own small natural movements; starts and ends on the picture. Best for photos. 5-second loop | about 1 min, GPU |
+| AI lively | The same, 10 seconds: more movement (a hand may shift, the head may nod a little before settling back). Best for photos | 2 to 3 min, GPU |
+
+*Simple* and *AI over simple* have a strength slider. The AI styles have a **New take** button: the model makes a
+different version each time, so if you do not like one, try another. The AI styles are an optional install (about
+6 GB, Settings > Status or `install.bat -BodyAI`); until it is installed they use *Simple*. They use [LTX-Video
+2B](https://huggingface.co/Lightricks/LTX-Video) (0.9.8 distilled) once per avatar, not while talking, and need
+about 9 GB of free GPU memory (13 GB for *AI lively*); with less they still work, more slowly, by keeping part of
+the model in main memory. The model runs in its own process, which exits when the loop is done. If a local language
+model or FlashHead holds much of the GPU, the first loop may take several minutes. AI-made loops can change small
+details (a necklace, a fold of clothing) a little; the face itself always comes from the face renderer. Simple's
+warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
 FlashHead, everything inside its face square stays still, so a close-up portrait gets little body movement.
 
 ### Speed

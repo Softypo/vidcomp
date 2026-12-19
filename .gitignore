@@ -12,6 +12,7 @@ engines/*/.venv/
 models/
 engines/ditto/checkpoints/
 engines/flashhead/checkpoints/
+engines/motion/checkpoints/
 
 # --- upstream sources (downloaded at a pinned commit) ----------------------
 engines/ditto/src/
