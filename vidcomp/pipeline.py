@@ -300,7 +300,8 @@ def _respond(t: Turn):
     # model, because many models refuse to call open_link ("I can't open links")
     tools_on = bool(config.section("llm", "tools", default=True))
     want = None
-    if not t.proactive and t.user_text and config.section("llm", "open_links", default=True):
+    if (not t.proactive and t.user_text and config.section("llm", "open_links", default=True)
+            and config.section("llm", "open_links_auto", default=True)):
         want = links.request(t.user_text)
     note = ""
     if want and not want.search:          # a search in the same message: its results come later

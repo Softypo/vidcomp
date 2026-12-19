@@ -18,6 +18,10 @@ JOB.json:
   strength  warp strength for ai_warp (1 = as the simple warp, x2 inside)
   seed      the random seed (another seed: another take)
   out       the MP4 to write (24 fps, the picture's size)
+  raw       optional: an MKV that keeps the AI's own frames (lossless), before the head
+            area is pinned (that last step depends on the renderer)
+  reuse     true: take the frames from raw instead of making them again
+            (switching renderers or moving the face area costs seconds)
 
 The motion descriptions are encoded once with the model's T5 text encoder and
 ship as prompts.safetensors, so the 19 GB encoder is never needed here.
@@ -145,13 +149,28 @@ def run(job):
     im = img.resize((w, h), Image.LANCZOS)
     face = job.get("face")
     face_g = [face[0] * w / W, face[1] * h / H, face[2] * w / W, face[3] * h / H] if face else None
-    warp = None
-    if style == "ai_warp":
-        warp = [Image.fromarray(f) for f in body.warp_frames(im, changed, face_g, 2.0 * float(job.get("strength", 1.0)),
-                                                              frames_n - 1, body.motion_one_breath)] + [im]
-    pipe = load_pipe(13 if frames_n > 121 else 10)
-    v = generate(pipe, im, style, warp, job.get("seed", 0))
-    del pipe
+    raw = job.get("raw")
+    if job.get("reuse") and raw and os.path.isfile(raw):
+        v = body._frames(raw, w, h, as_float=False)
+        log(f"reusing the AI frames of {os.path.basename(raw)} ({len(v)} frames)")
+    else:
+        warp = None
+        if style == "ai_warp":
+            warp = [Image.fromarray(f) for f in body.warp_frames(im, changed, face_g,
+                                                                  2.0 * float(job.get("strength", 1.0)),
+                                                                  frames_n - 1, body.motion_one_breath)] + [im]
+        pipe = load_pipe(13 if frames_n > 121 else 10)
+        v = generate(pipe, im, style, warp, job.get("seed", 0))
+        del pipe
+        if raw:
+            enc = body.Encoder(raw, w, h, fps=24, lossless=True)
+            try:
+                for f in v:
+                    enc.write(f)
+                enc.close()
+            except BaseException:
+                enc.abort()
+                raise
     _, weight_g = body._masks(changed, (w, h))
     lock = np.sqrt(np.clip(1 - weight_g, 0, 1)).astype(np.float32)
     v = head_lock(list(v), np.asarray(im), lock)

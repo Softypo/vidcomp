@@ -630,6 +630,8 @@ const TABS = {
         h("div", { class: "field" }, h("label", {}, "Tools"), checkbox(L, "tools", "Web search, weather, web pages, memory"), h("div", { class: "help" }, "Turned off automatically if the model does not support tools.")),
         h("div", { class: "field" }, h("label", {}, "Links"), checkbox(L, "open_links", "Open web pages in a new browser tab when I ask"),
           h("div", { class: "help" }, "Search results always show as links in the conversation. With this on, the assistant can also open a page for you (on this computer: in your default browser).")),
+        h("div", { class: "field" }, h("label", {}, ""), checkbox(L, "open_links_auto", "Open the page I ask for even if the model will not"),
+          h("div", { class: "help" }, "Some models insist they cannot open links. With this on, the app works out which link you mean (\u201copen the second one\u201d, \u201copen it\u201d) and opens it itself. Turn it off to leave it to the model.")),
         field("Shared pictures: size", select(V, "max_side", [[768, "768 px (fewest tokens)"], [1024, "1024 px"], [1280, "1280 px (default)"], [1600, "1600 px"], [2048, "2048 px (small text)"]]), "Screen captures, webcam frames and dropped pictures are scaled down to this. Needs a vision model."),
         field("Shared pictures: remembered turns", text(V, "history_turns", { type: "number" }), "How many earlier messages' pictures the model still sees (each costs memory and time).")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))),

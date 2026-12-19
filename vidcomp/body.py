@@ -32,12 +32,13 @@ def _ffmpeg() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def _frames(path: str, w: int, h: int) -> np.ndarray:
-    """All frames of a video, scaled to w x h, as float32 (n, h, w, 3)."""
+def _frames(path: str, w: int, h: int, as_float: bool = True) -> np.ndarray:
+    """All frames of a video, scaled to w x h, as float32 (or uint8) (n, h, w, 3)."""
     out = subprocess.run([_ffmpeg(), "-loglevel", "error", "-i", path, "-vf", f"scale={w}:{h}:flags=area",
                           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-    return np.frombuffer(out, np.uint8).reshape(-1, h, w, 3).astype(np.float32)
+    v = np.frombuffer(out, np.uint8).reshape(-1, h, w, 3)
+    return v.astype(np.float32) if as_float else v
 
 
 def _dilate(m, px: int):
@@ -237,14 +238,17 @@ def warp_frames(img, changed: np.ndarray, face, strength: float, n: int, motion=
 
 
 class Encoder:
-    """Frames (uint8 H x W x 3) to an H.264 MP4, written to path only when complete."""
+    """Frames (uint8 H x W x 3) to an H.264 MP4, written to path only when complete.
+    lossless: exact RGB frames instead (an .mkv to read back, not to play)."""
 
-    def __init__(self, path: str, w: int, h: int, fps: float = FPS):
-        self.path, self.tmp = path, path + ".tmp.mp4"
+    def __init__(self, path: str, w: int, h: int, fps: float = FPS, lossless: bool = False):
+        root, ext = os.path.splitext(path)
+        self.path, self.tmp = path, root + ".tmp" + ext
+        out = (["-c:v", "libx264rgb", "-preset", "veryfast", "-crf", "0", "-pix_fmt", "rgb24"] if lossless else
+               ["-vf", f"scale={w // 2 * 2}:{h // 2 * 2}", "-c:v", "libx264", "-preset", "veryfast", *X264,
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         self.p = subprocess.Popen([_ffmpeg(), "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                                   "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-vf", f"scale={w // 2 * 2}:{h // 2 * 2}",
-                                   "-c:v", "libx264", "-preset", "veryfast", *X264, "-pix_fmt", "yuv420p",
-                                   "-movflags", "+faststart", self.tmp], stdin=subprocess.PIPE,
+                                   "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", *out, self.tmp], stdin=subprocess.PIPE,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def write(self, frame: np.ndarray):

@@ -110,6 +110,11 @@ def mask_path(aid: str, eng: str) -> str:
     return os.path.join(_dir(aid), f"mask_{eng}.png")
 
 
+def ai_raw_path(aid: str) -> str:
+    """The AI's own frames, shared by the renderers (only the head pinning differs)."""
+    return os.path.join(_dir(aid), "body_ai_raw.mkv")
+
+
 # body movement styles: simple = the warp (vidcomp/body.py); ai_* = engines/motion (LTX-Video)
 BODY_STYLES = ("off", "simple", "ai_warp", "ai_calm", "ai_lively")
 MOTION_PY = paths.engine_python("motion")
@@ -574,10 +579,29 @@ def _make_body(aid: str, eng: str):
             _save_meta(aid, m)
 
 
+AI_RAW_VERSION = 1   # bump when the AI generation changes
+
+
+def _ai_sig(aid: str, m: dict, style: str) -> str:
+    """What the AI frames depend on: not the renderer. The calm and lively styles start from the picture
+    alone; the warp style is also guided by the simple warp, so by its strength and the face area drawn."""
+    sig = f"v{AI_RAW_VERSION}|{style}|seed{int(m.get('body_seed', 1))}|img{int(os.path.getmtime(image_path(aid)))}"
+    if style == "ai_warp":
+        sig += f"|{float(m.get('body_motion', 1.0))}|area{face_area(m)}"
+    return sig
+
+
 def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exact: bool = False):
-    """Run the AI movement engine (a separate process, once; it frees its GPU memory when done)."""
+    """Run the AI movement engine (a separate process, once; it frees its GPU memory when done).
+    Its frames are kept, so another renderer or face area only redoes the head pinning (seconds)."""
     import subprocess
     from PIL import Image
+    ai_sig = _ai_sig(aid, m, style)
+    reuse = os.path.isfile(ai_raw_path(aid)) and _meta(aid).get("body_ai_sig") == ai_sig
+    if not reuse:
+        mm = _meta(aid)
+        mm.pop("body_ai_sig", None)          # the old frames are being replaced
+        _save_meta(aid, mm)
     img = Image.open(image_path(aid)).convert("RGB")
     changed = body.analyse(img, idle_path(aid, eng), face_box, region, exact)
     work = os.path.join(paths.TMP, f"motion_{aid}_{eng}")
@@ -585,16 +609,21 @@ def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exa
     Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
     job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
            "style": style, "strength": float(m.get("body_motion", 1.0)) or 1.0, "seed": int(m.get("body_seed", 1)),
-           "out": body_path(aid, eng)}
+           "out": body_path(aid, eng), "raw": ai_raw_path(aid), "reuse": reuse}
     with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
         json.dump(job, f)
-    log.info(f"avatar {aid}: AI body movement ({style}) started; this takes one to a few minutes")
+    log.info(f"avatar {aid}: AI body movement ({style}): " + ("reusing its AI frames for this renderer" if reuse
+             else "started; this takes one to a few minutes"))
     with open(os.path.join(paths.LOGS, "motion.log"), "a", encoding="utf-8", errors="replace") as lf:
         r = subprocess.run([MOTION_PY, os.path.join(paths.ENGINES, "motion", "motion_engine.py"), os.path.join(work, "job.json")],
                            stdout=lf, stderr=subprocess.STDOUT, timeout=3600, cwd=os.path.join(paths.ENGINES, "motion"),
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise RuntimeError(f"the AI movement engine failed (exit {r.returncode}); see data\\logs\\motion.log")
+    if not reuse:
+        mm = _meta(aid)
+        mm["body_ai_sig"] = ai_sig
+        _save_meta(aid, mm)
     body.save_mask(changed, img.size, mask_path(aid, eng))
     shutil.rmtree(work, ignore_errors=True)
 

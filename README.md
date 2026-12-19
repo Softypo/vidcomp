@@ -118,7 +118,10 @@ browser at `http://localhost:8900`.
   "open it", "open the wikipedia one", "open python.org", "ábrelo") and it opens in a new tab of your default
   browser on the PC running vidcomp; on a phone or another device, that device's page opens it (if its browser
   blocks that, tap the link). The app works out which link you mean and opens it itself, so this works even
-  with models that insist they cannot open links. Turn opening off under *Settings > Language model > Links*.
+  with models that insist they cannot open links (a model usually insists because its earlier refusals are in
+  the chat history: clearing it helps too). To leave opening to the model, turn off *Open the page I ask for
+  even if the model will not*; to turn opening off altogether, turn off *Links*. Both are under *Settings >
+  Language model*.
   Web search needs a model that supports tools.
 - **Settings:** the gear icon. From there you can:
   - add characters, avatars and voices
@@ -198,7 +201,10 @@ different version each time, so if you do not like one, try another. The AI styl
 6 GB, Settings > Status or `install.bat -BodyAI`); until it is installed they use *Simple*. They use [LTX-Video
 2B](https://huggingface.co/Lightricks/LTX-Video) (0.9.8 distilled) once per avatar, not while talking, and need
 about 9 GB of free GPU memory (13 GB for *AI lively*); with less they still work, more slowly, by keeping part of
-the model in main memory. The model runs in its own process, which exits when the loop is done. If a local language
+the model in main memory. The model runs in its own process, which exits when the loop is done. vidcomp keeps the
+AI's frames (`body_ai_raw.mkv` in the avatar's folder, about 25 MB), so switching renderers or moving the face area
+only redoes the last step, in seconds; a new take, another style or another picture makes new frames. With *AI
+over simple*, changing its strength or the face area also makes new frames, because they guide the AI. If a local language
 model or FlashHead holds much of the GPU, the first loop may take several minutes. AI-made loops can change small
 details (a necklace, a fold of clothing) a little; the face itself always comes from the face renderer. Simple's
 warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
