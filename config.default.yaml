@@ -129,8 +129,8 @@ tts:
 avatar:
   # Which renderer animates the face:
   #   ditto      sharp (up to 1024 px), keeps the whole picture, ~4 GB of GPU memory
-  #   flashhead  SoulX-FlashHead Lite: livelier mouth and blinks, 512x512 head-and-shoulders
-  #              crop, ~6 GB; optional install (Settings > Status), best on RTX 40xx/50xx
+  #   flashhead  SoulX-FlashHead Lite: livelier mouth and blinks, softer face (animated at
+  #              512 px), ~6 GB; optional install (Settings > Status), best on RTX 40xx/50xx
   engine: ditto
   idle_seconds: 8
   # DITTO
@@ -142,6 +142,9 @@ avatar:
     port: 8903
     compile: true        # ~25% faster frames; the very first start compiles for a few minutes
     steps: 4             # 4 | 2 (faster, a little rougher)
+    full_frame: true     # true = the whole picture, like DITTO | false = only the animated square (512x512)
+    upscale: false       # true = sharpen the face to the picture's resolution with AI upscaling
+                         #   (Real-ESRGAN; about 60 ms more per frame on an RTX 3060, ~20 ms on an RTX 4090)
 
 memory:
   enabled: true

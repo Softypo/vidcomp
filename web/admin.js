@@ -144,6 +144,7 @@ const TABS = {
     const draw = async () => {
       let s;
       try { s = await api("/api/status"); } catch (e) { return; }
+      if (!box.isConnected) return;   // the page changed while waiting
       const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
       const a = s.avatar, o = s.omnivoice, f = s.flashhead, g = s.gpu, m = s.llm || {};
       const omniInstall = o.install;
@@ -199,7 +200,7 @@ const TABS = {
             f.installed
               ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), f.in_use ? pill(true, "in use") : h("span", { class: "muted" }, "installed, not in use")),
                  h("p", { class: "muted small" }, "Switch between DITTO and FlashHead in ", h("a", { href: "#avatars" }, "Avatars"), ".")]
-              : [h("p", { class: "muted small" }, "Optional. A livelier face than DITTO (more mouth shapes, natural blinks) at 512x512, using about 6 GB of GPU memory. " +
+              : [h("p", { class: "muted small" }, "Optional. A livelier face than DITTO (more mouth shapes, natural blinks), a little softer, using about 6 GB of GPU memory. " +
                    "Real time needs a fast card (RTX 4070 or better); slower cards still work, the face just starts a little later. Downloads about 8 GB."),
                  f.install && f.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
                    h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/flashhead/install", { method: "POST" })) },
@@ -210,7 +211,7 @@ const TABS = {
         h("p", { class: "muted small" }, "Full logs are in the data\\logs folder."),
       );
       const lb = document.getElementById("logbox");
-      lb.scrollTop = lb.scrollHeight;
+      if (lb) lb.scrollTop = lb.scrollHeight;
     };
     await draw();
     timer = setInterval(draw, 3000);
@@ -291,11 +292,11 @@ const TABS = {
     const list = h("div", { class: "grid" });
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
-    av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4 }, av.flashhead || {});
+    av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
-    const st = await api("/api/status").catch(() => ({ flashhead: { installed: false } }));
-    const fhInstalled = !!st.flashhead.installed;
+    const boot = await api("/api/bootstrap").catch(() => ({}));
+    const fhInstalled = !!boot.avatar?.engines?.flashhead?.installed;
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const up = { name: "", head_motion: 1.0 };
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
@@ -319,7 +320,7 @@ const TABS = {
         h("div", { class: "form" },
           field("Animate the face with", select(av, "engine", [
             ["ditto", "DITTO: sharp, keeps the whole picture, less GPU memory"],
-            ["flashhead", "FlashHead Lite: livelier mouth and blinks, 512 px head-and-shoulders" + (fhInstalled ? "" : " (not installed)")]], drawRenderer),
+            ["flashhead", "FlashHead Lite: livelier mouth and blinks, softer face" + (fhInstalled ? "" : " (not installed)")]], drawRenderer),
             av.engine === "flashhead" && !fhInstalled
               ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 8 GB). Until then DITTO is used.")
               : "Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
@@ -333,11 +334,16 @@ const TABS = {
               field("Denoising steps", select(fh, "steps", [[4, "4 (best)"], [2, "2 (faster, a little rougher)"]], (v) => { fh.steps = Number(v); }),
                 "Each step costs about a fifth of the render time."),
               field("Compile for this GPU", select(fh, "compile", [["true", "On (about 25% faster)"], ["false", "Off (starts in seconds)"]], (v) => { fh.compile = v === "true"; }),
-                "On: the very first start takes a few extra minutes; later starts reuse the result. Changing either restarts the renderer.")),
+                "On: the very first start takes a few extra minutes; later starts reuse the result. Changing either restarts the renderer."),
+              field("Picture", select(fh, "full_frame", [["true", "The whole picture, like DITTO"], ["false", "Only the animated square (512x512)"]], (v) => { fh.full_frame = v === "true"; }),
+                "FlashHead animates a square around the face; with the whole picture it is blended back into the image, which keeps its size and shape."),
+              field("Sharpness", select(fh, "upscale", [["false", "Standard (face animated at 512 px)"], ["true", "AI upscaled to the picture's resolution (sharper, slower)"]], (v) => { fh.upscale = v === "true"; }),
+                "Sharpens the face up to 1024 px with Real-ESRGAN. Costs about 60 ms per frame on an RTX 3060 (about half the speed), much less on an RTX 4090. " +
+                "Changing the picture or sharpness renders the idle loops again.")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           const switched = av.engine !== startEngine;
           await saveSettings(switched ? "Saved. Switching the renderer; the idle loops render again for it." : "Saved");
-          if (switched) TABS.avatars();
+          TABS.avatars();   // idle loops may render again: show their progress
         }) }, "Save")));
     }
     drawRenderer();

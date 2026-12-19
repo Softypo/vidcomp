@@ -49,6 +49,9 @@ FLASH_COMMIT = "8ca0f753181ec972eb6eff8455638f0878a74317"
 FLASH_DIR = os.path.join(ROOT, "engines", "flashhead")
 FLASH_HF = "Soul-AILab/SoulX-FlashHead-1_3B"
 WAV2VEC_HF = "facebook/wav2vec2-base-960h"
+# optional AI upscaling of FlashHead's 512 px face (Real-ESRGAN compact model, BSD-3, 4.9 MB)
+UPSCALER_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"
+UPSCALER_SHA256 = "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"
 
 
 def say(msg):
@@ -189,6 +192,25 @@ def flashhead_models():
                                         allow_patterns=["*.json", "*.txt", "model.safetensors"]),
               "wav2vec2 download")
         shutil.rmtree(os.path.join(w2v, ".cache"), ignore_errors=True)
+    up = os.path.join(ck, "realesr-general-x4v3.pth")
+    if os.path.isfile(up):
+        say("upscaler already present")
+    else:
+        say("downloading the upscaler (5 MB)")
+        import hashlib
+        import httpx
+
+        def get():
+            r = httpx.get(UPSCALER_URL, timeout=120, follow_redirects=True)
+            r.raise_for_status()
+            if hashlib.sha256(r.content).hexdigest() != UPSCALER_SHA256:
+                raise RuntimeError("the upscaler download is corrupted (checksum mismatch)")
+            return r.content
+
+        data = retry(get, "upscaler download")
+        with open(up + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(up + ".tmp", up)
     say("FlashHead models ready")
 
 

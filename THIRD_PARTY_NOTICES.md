@@ -12,6 +12,7 @@ PyTorch and NVIDIA package indexes, Hugging Face and GitHub), and each keeps its
 | Kokoro-82M | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache-2.0 |
 | OmniVoice (optional) | [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) | Code Apache-2.0; **model weights CC BY-NC 4.0 (non-commercial use only)** |
 | SoulX-FlashHead Lite (optional) | [Soul-AILab/SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead), [Soul-AILab/SoulX-FlashHead-1_3B](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B) | Code and transformer weights Apache-2.0; its video VAE (from LTX-Video 0.9) is **Open-RAIL-M** (use restrictions apply) |
+| Real-ESRGAN compact model realesr-general-x4v3 (with FlashHead, optional upscaling) | [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | BSD-3-Clause |
 | wav2vec2-base-960h (with FlashHead) | [facebook/wav2vec2-base-960h](https://huggingface.co/facebook/wav2vec2-base-960h) | Apache-2.0 |
 
 ## Main libraries

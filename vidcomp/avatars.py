@@ -51,6 +51,8 @@ FLASHHEAD = EngineProcess(
     args_fn=lambda: ["--port", str(_fh_cfg().get("port", 8903)), "--warmup", _warmup_image(),
                      "--steps", str(_fh_cfg().get("steps", 4))]
                     + ([] if _fh_cfg().get("compile", True) else ["--no-compile"])
+                    + ([] if _fh_cfg().get("full_frame", True) else ["--crop-only"])
+                    + (["--upscale"] if _fh_cfg().get("upscale", False) else [])
                     + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_fh_cfg().get("port", 8903)),
     start_timeout=1800,  # first start compiles the model for this GPU
@@ -99,6 +101,19 @@ def _status_key(eng: str) -> str:
     return "idle_status" if eng == "ditto" else f"idle_status_{eng}"
 
 
+def _idle_sig(eng: str) -> str:
+    """The settings an idle loop depends on (besides the image): a loop made
+    with other settings is rendered again."""
+    if eng == "flashhead":
+        f = _fh_cfg()
+        return f"full={bool(f.get('full_frame', True))},up={bool(f.get('upscale', False))}"
+    return ""
+
+
+def _idle_fresh(aid: str, eng: str, m: dict) -> bool:
+    return os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)
+
+
 def _meta(aid: str) -> dict:
     p = os.path.join(_dir(aid), "meta.json")
     if os.path.exists(p):
@@ -122,12 +137,13 @@ def get(aid: str) -> dict | None:
     eng = engine()
     v = int(os.path.getmtime(image_path(aid)))
     ip = idle_path(aid, eng)
-    idle_ok = os.path.isfile(ip)
+    idle_ok = _idle_fresh(aid, eng, m)
+    st = m.get(_status_key(eng), "pending")
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
-            "idle_status": "ready" if idle_ok else m.get(_status_key(eng), "pending")}
+            "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending"}
 
 
 def list_all() -> list[dict]:
@@ -250,6 +266,7 @@ def _idle_worker():
             os.replace(tmp, idle_path(aid, eng))
             m = _meta(aid)
             m[key] = "ready"
+            m[f"idle_sig_{eng}"] = _idle_sig(eng)
             _save_meta(aid, m)
             log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
         except Exception as e:
@@ -284,10 +301,18 @@ def _boot():
 
 
 def restart():
-    """Restart the renderer in use (after a settings change)."""
+    """Restart the renderer in use (after a settings change), and render the
+    idle loops that the new settings made out of date."""
     p = proc()
     p.stop()
     p.ensure(wait=False)
+    _queue_stale()
+
+
+def _queue_stale():
+    for a in list_all():
+        if a["idle_status"] != "ready":
+            queue_idle(a["id"])
 
 
 def switch_engine():
@@ -299,9 +324,7 @@ def switch_engine():
             p.stop()
     log.info(f"avatar renderer: {LABELS[eng]}")
     _boot()
-    for a in list_all():
-        if not os.path.isfile(idle_path(a["id"], eng)):
-            queue_idle(a["id"])
+    _queue_stale()
 
 
 def status() -> dict:

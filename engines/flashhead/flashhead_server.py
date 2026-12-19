@@ -2,9 +2,11 @@
 the main app). An optional alternative to DITTO with the same HTTP interface,
 so the app can use either one.
 
-FlashHead generates the whole picture (512x512, face-cropped) with a 1.3B video
-diffusion transformer, 24 frames at a time, each chunk continuing from the
-last frames of the one before. Upstream code: engines/flashhead/src (pinned
+FlashHead animates a square head-and-shoulders crop of the avatar (generated at
+512, 768 or 1024 px) with a 1.3B video diffusion transformer, 24 frames at a
+time, each chunk continuing from the last frames of the one before. The
+animated square is blended back into the full picture (soft edges), so clips
+keep the avatar's own size and aspect ratio, like DITTO's. Upstream code: engines/flashhead/src (pinned
 commit, unmodified; the Linux-only parts are stubbed below).
 
 Endpoints
@@ -32,6 +34,7 @@ SRC = os.path.join(HERE, "src")
 CK = os.path.join(HERE, "checkpoints")
 MODEL_DIR = os.path.join(CK, "SoulX-FlashHead-1_3B")
 W2V_DIR = os.path.join(CK, "wav2vec2-base-960h")
+UPSCALER = os.path.join(CK, "realesr-general-x4v3.pth")
 os.chdir(HERE)
 sys.path.insert(0, SRC)
 # torch.compile's kernels are cached inside the install folder, so only the
@@ -71,6 +74,7 @@ import imageio_ffmpeg  # noqa: E402
 import librosa  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
 import uvicorn  # noqa: E402
 import yaml  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
@@ -84,7 +88,7 @@ fhp.print = lambda *a, **k: None   # upstream prints a line per denoising step
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 FPS = 25
 SR = 16000
-SIZE = 512
+SIZES = (512, 768, 1024)
 
 
 def log(msg):
@@ -95,8 +99,9 @@ def log(msg):
 # Face crop: FlashHead works on a square head-and-shoulders picture.
 
 
-def face_crop(path: str) -> Image.Image:
-    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+def face_box(img: Image.Image) -> tuple[int, int, int]:
+    """(left, top, side) of the square to animate: about three face widths,
+    the face a little above the middle, kept inside the picture."""
     w, h = img.size
     gray = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2GRAY)
     cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
@@ -112,7 +117,97 @@ def face_crop(path: str) -> Image.Image:
         left, top = (w - side) / 2, (h - side) * 0.25
     left = int(max(0, min(w - side, left)))
     top = int(max(0, min(h - side, top)))
-    return img.crop((left, top, left + side, top + side)).resize((SIZE, SIZE), Image.LANCZOS)
+    return left, top, side
+
+
+def _ramp(n: int, fade: int, start: bool, end: bool) -> torch.Tensor:
+    """1-D blend weights: 1 inside, easing to 0 over `fade` pixels at an edge
+    that lies inside the picture (an edge on the picture's border stays 1)."""
+    i = torch.arange(n, dtype=torch.float32)
+    w = torch.ones(n)
+    if start:
+        w = torch.minimum(w, (i + 0.5) / fade)
+    if end:
+        w = torch.minimum(w, (n - i - 0.5) / fade)
+    w = w.clamp(0, 1)
+    return w * w * (3 - 2 * w)                                 # smoothstep
+
+
+class Upscaler(torch.nn.Module):
+    """Real-ESRGAN's compact general model (realesr-general-x4v3, SRVGGNetCompact,
+    BSD-3): x4 super-resolution, used to sharpen the 512 px face to the
+    picture's own resolution. About 60 ms per frame on an RTX 3060."""
+
+    def __init__(self, path, feat=64, convs=32, scale=4):
+        super().__init__()
+        nn = torch.nn
+        body = [nn.Conv2d(3, feat, 3, 1, 1), nn.PReLU(feat)]
+        for _ in range(convs):
+            body += [nn.Conv2d(feat, feat, 3, 1, 1), nn.PReLU(feat)]
+        body += [nn.Conv2d(feat, 3 * scale * scale, 3, 1, 1)]
+        self.body = nn.ModuleList(body)
+        self.shuffle = nn.PixelShuffle(scale)
+        self.scale = scale
+        sd = torch.load(path, map_location="cpu", weights_only=True)
+        self.load_state_dict(sd.get("params_ema") or sd.get("params") or sd)
+        self.eval().requires_grad_(False).cuda().half().to(memory_format=torch.channels_last)
+
+    @torch.no_grad()
+    def forward(self, x):                      # (n, 3, h, w) half in [0, 1] -> (n, 3, 4h, 4w)
+        out = x.contiguous(memory_format=torch.channels_last)
+        for m in self.body:
+            out = m(out)
+        return self.shuffle(out) + F.interpolate(x, scale_factor=self.scale, mode="nearest")
+
+    def to_size(self, x, side, batch=4):
+        """x: (n, 3, h, w) half in [0, 1] -> (n, 3, side, side) half."""
+        outs = []
+        for i in range(0, len(x), batch):
+            y = self(x[i:i + batch]).float()
+            outs.append(F.interpolate(y, size=(side, side), mode="bicubic", antialias=True).clamp(0, 1).half())
+        return torch.cat(outs)
+
+
+class Placement:
+    """Puts the generated square back into the avatar picture."""
+
+    def __init__(self, img: Image.Image, box, size: int, full_frame: bool, upscaler: Upscaler | None = None):
+        self.left, self.top, self.side = box
+        self.size = size
+        self.full = bool(full_frame)
+        # sharpen only when the face is shown larger than it was generated
+        self.up = upscaler
+        if self.full:
+            self.w, self.h = img.size
+            self.base = torch.from_numpy(np.asarray(img).copy()).cuda()          # H W 3 uint8
+            fade = max(6, round(self.side * 0.07))
+            ry = _ramp(self.side, fade, self.top > 0, self.top + self.side < self.h)
+            rx = _ramp(self.side, fade, self.left > 0, self.left + self.side < self.w)
+            self.alpha = (ry[:, None] * rx[None, :])[None, :, :, None].cuda().half()  # 1 S S 1
+        else:
+            self.side = self.w = self.h = size * 2 if upscaler else size
+        if self.side <= size:
+            self.up = None
+
+    @torch.no_grad()
+    def compose(self, frames: torch.Tensor) -> torch.Tensor:
+        """frames: (n, size, size, 3) uint8 on the GPU -> (n, h, w, 3) uint8."""
+        if not self.full and not self.up:
+            return frames
+        x = frames.permute(0, 3, 1, 2).half()
+        if self.up is not None:
+            x = self.up.to_size(x / 255, self.side) * 255
+        elif self.side != self.size:
+            x = F.interpolate(x.float(), size=(self.side, self.side), mode="bicubic",
+                              antialias=self.side < self.size, align_corners=False).half()
+        x = x.permute(0, 2, 3, 1)
+        if not self.full:
+            return x.round().clamp(0, 255).to(torch.uint8)
+        out = self.base.unsqueeze(0).repeat(len(frames), 1, 1, 1)
+        t, l, sd = self.top, self.left, self.side
+        region = out[:, t:t + sd, l:l + sd].half()
+        out[:, t:t + sd, l:l + sd] = (region + (x - region) * self.alpha).round().clamp(0, 255).to(torch.uint8)
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -121,13 +216,14 @@ def face_crop(path: str) -> Image.Image:
 class Writer:
     """ffmpeg pipe: raw RGB frames in, H.264 mp4 (with the speech audio) out."""
 
-    def __init__(self, out, audio=None, crf=18):
+    def __init__(self, out, w, h, audio=None, crf=18):
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         cmd = [FFMPEG, "-loglevel", "error", "-y",
-               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{SIZE}x{SIZE}", "-r", str(FPS), "-i", "-"]
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(FPS), "-i", "-"]
         if audio:
             cmd += ["-i", audio, "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "128k"]
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+        cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", out]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -147,7 +243,7 @@ class Writer:
 
 
 class FlashHead:
-    def __init__(self, compile_model=True, steps=4, audio_cpu=False):
+    def __init__(self, compile_model=True, steps=4, audio_cpu=False, size=512, full_frame=True, upscale=False):
         t0 = time.time()
         log("loading the avatar model")
         fhp.COMPILE_MODEL = fhp.COMPILE_VAE = bool(compile_model)
@@ -162,11 +258,21 @@ class FlashHead:
         self.motion = (int(self.p["motion_frames_latent_num"]) - 1) * self.pipe.config.vae_stride[0] + 1  # 9
         self.step = self.frame_num - self.motion                                 # 24 new frames per chunk
         self.steps = int(steps)
+        self.size = int(size)
+        self.full_frame = bool(full_frame)
+        self.place: Placement | None = None
+        self.upscaler = None
+        if upscale:
+            if os.path.isfile(UPSCALER):
+                self.upscaler = Upscaler(UPSCALER)
+            else:
+                log("upscaling is on, but the upscaler model is missing: install FlashHead again")
         self.compiled = bool(compile_model)
         self.image_key = None
         self.lock = threading.Lock()
         self.fps = 0.0
-        self.decoder = f"FlashHead Lite{' (compiled)' if compile_model else ''}"
+        self.decoder = (f"FlashHead Lite, {self.size} px" + (" + AI upscaling" if self.upscaler else "")
+                        + (", compiled" if compile_model else ""))
         log(f"model loaded in {time.time() - t0:.1f}s")
 
     # -- avatar image -------------------------------------------------------
@@ -174,10 +280,14 @@ class FlashHead:
         key = (os.path.abspath(image_path), os.path.getmtime(image_path))
         if key == self.image_key:
             return
-        crop = face_crop(image_path)
+        img = ImageOps.exif_transpose(Image.open(image_path)).convert("RGB")
+        box = face_box(img)
+        left, top, side = box
+        crop = img.crop((left, top, left + side, top + side)).resize((self.size, self.size), Image.LANCZOS)
         fhp.get_cond_image_dict = lambda *_a, **_k: {"avatar": crop}
+        self.place = Placement(img, box, self.size, self.full_frame, self.upscaler)
         self.pipe.prepare_params(
-            cond_image_path_or_dir=image_path, target_size=(SIZE, SIZE), frame_num=self.frame_num,
+            cond_image_path_or_dir=image_path, target_size=(self.size, self.size), frame_num=self.frame_num,
             motion_frames_num=self.motion, sampling_steps=self.steps, seed=42,
             shift=self.p["sample_shift"], color_correction_strength=self.p["color_correction_strength"])
         self.image_key = key
@@ -222,7 +332,7 @@ class FlashHead:
             t0 = time.time()
             video = self.pipe.generate(emb[:, j * self.step:j * self.step + self.frame_num])
             frames = (((video + 1) / 2).permute(1, 2, 3, 0).clamp(0, 1) * 255).to(torch.uint8)
-            frames = frames[self.motion:self.motion + min(self.step, left)].cpu().numpy()
+            frames = self.place.compose(frames[self.motion:self.motion + min(self.step, left)]).cpu().numpy()
             torch.cuda.synchronize()
             t_gen += time.time() - t0
             left -= len(frames)
@@ -240,7 +350,7 @@ class FlashHead:
             t0 = time.time()
             same_avatar = self.image_key is not None and self.image_key[0] == os.path.abspath(image_path)
             self._use_image(image_path)
-            w = Writer(out_path, audio_path if mux_audio else None)
+            w = Writer(out_path, self.place.w, self.place.h, audio_path if mux_audio else None)
             try:
                 t_gen = self._generate(audio, w, n, continue_motion=continue_motion and same_avatar)
             finally:
@@ -262,7 +372,7 @@ class FlashHead:
             self._generate(np.zeros(half * SR // FPS, dtype=np.float32), None, half, keep=keep)
             fwd = np.concatenate(keep)[:half]
             loop = np.concatenate([fwd, fwd[-2:0:-1]])        # a b c d c b | a b c d ...
-            w = Writer(out_path, None, crf=16)
+            w = Writer(out_path, self.place.w, self.place.h, None, crf=16)
             try:
                 w.write(loop)
             finally:
@@ -275,7 +385,7 @@ class FlashHead:
         out = os.path.join(tempfile.gettempdir(), "vidcomp_flashhead_prepare.mp4")
         with self.lock:
             self._use_image(image_path)
-            w = Writer(out)
+            w = Writer(out, self.place.w, self.place.h)
             try:
                 self._generate(np.zeros(SR * 2, dtype=np.float32), w, 2 * self.step)
             finally:
@@ -378,7 +488,7 @@ def _load(args):
         _check_installed()
         if not torch.cuda.is_available():
             raise RuntimeError("No CUDA GPU visible to PyTorch. FlashHead needs an NVIDIA GPU and driver.")
-        fh = FlashHead(not args.no_compile, args.steps, args.audio_cpu)
+        fh = FlashHead(not args.no_compile, args.steps, args.audio_cpu, args.size, not args.crop_only, args.upscale)
         if args.warmup and os.path.isfile(args.warmup):
             t0 = time.time()
             log("warming up" + (" (the first start compiles the model for your GPU: a few minutes)"
@@ -398,7 +508,7 @@ def _selftest(args):
         log("selftest FAILED: no CUDA GPU visible to PyTorch (NVIDIA driver missing or too old?)")
         sys.exit(2)
     _check_installed()
-    fh = FlashHead(not args.no_compile, args.steps, args.audio_cpu)
+    fh = FlashHead(not args.no_compile, args.steps, args.audio_cpu, args.size, not args.crop_only, args.upscale)
     image = os.path.join(SRC, "examples", "girl.png")
     audio_full, _ = librosa.load(os.path.join(SRC, "examples", "podcast_sichuan_16k.wav"), sr=SR)
     wav = os.path.join(tempfile.gettempdir(), "vidcomp_flashhead_selftest.wav")
@@ -422,6 +532,11 @@ def main():
     ap.add_argument("--no-compile", action="store_true", help="skip torch.compile: starts in seconds, ~25%% slower")
     ap.add_argument("--steps", type=int, default=4, choices=[2, 4], help="denoising steps (2 = faster, rougher)")
     ap.add_argument("--audio-cpu", action="store_true", help="run wav2vec2 on the CPU (GPU memory saver)")
+    ap.add_argument("--size", type=int, default=512, choices=SIZES, help="generation size of the animated square")
+    ap.add_argument("--crop-only", action="store_true",
+                    help="output only the animated square instead of the whole picture")
+    ap.add_argument("--upscale", action="store_true",
+                    help="sharpen the face with Real-ESRGAN to the picture's resolution (slower)")
     ap.add_argument("--selftest", action="store_true", help="load, render one clip, exit")
     args = ap.parse_args()
     if args.audio_cpu:

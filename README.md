@@ -153,10 +153,10 @@ Two renderers can animate the face. Choose one under *Settings > Avatars > Rende
 
 | | DITTO (default) | FlashHead Lite (optional) |
 |---|---|---|
-| Picture | the whole image, up to 1024 px, sharp | a 512x512 head-and-shoulders crop, softer |
+| Picture | the whole image, up to 1024 px | the whole image too; the face is animated at 512 px, so it is softer unless AI upscaling is on |
 | Face | steady, mostly keeps the expression of the photo | more mouth shapes, natural blinks |
 | GPU memory | about 4 GB | about 6 GB |
-| Speed on an RTX 3060 | about 16 frames/s (25 with half frame rate) | about 18 frames/s |
+| Speed on an RTX 3060 | about 16 frames/s (25 with half frame rate) | about 15-18 frames/s, about 9 with AI upscaling |
 | Head movement setting | yes | no |
 
 Real time is 25 frames/s; a slower GPU still works, but each sentence takes longer to start. FlashHead is a
@@ -164,6 +164,12 @@ Real time is 25 frames/s; a slower GPU still works, but each sentence takes long
 *Settings > Status* (about 8 GB) or with `install.bat -FlashHead`. Its very first start compiles it for your GPU,
 which takes a few minutes; later starts take about a minute. Switching renderers renders each avatar's idle loop
 once for the new one; vidcomp keeps both sets, so switching back is instant.
+
+FlashHead animates a square around the face and blends it back into the picture, so clips keep the avatar's own
+size and shape, like DITTO's (or choose *Picture: only the animated square*). The model only works well at
+512 px (at 768 or 1024 px the face falls apart), so for a sharper face turn on *Sharpness: AI upscaled*: each
+frame is upscaled with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)'s compact model to the picture's
+resolution. It costs about 60 ms per frame on an RTX 3060 and much less on faster cards.
 
 ### Speed
 

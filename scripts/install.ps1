@@ -249,7 +249,7 @@ $flashInstalled = Test-Path $FlashPy
 if (-not $wantFlash -and -not $Unattended -and -not $flashInstalled) {
     Write-Host ''
     Write-Host '      Optional: FlashHead is a second avatar renderer with a livelier face (more mouth'
-    Write-Host '      shapes, natural blinks) at 512x512. It needs about 6 GB of GPU memory and a fast'
+    Write-Host '      shapes, natural blinks) than DITTO. It needs about 6 GB of GPU memory and a fast'
     Write-Host '      card for real time (RTX 4070 or better). About 8 GB more; you can also add it later'
     Write-Host '      from Settings > Status, and switch renderers in Settings > Avatars.'
     $a = Read-Host '      Install FlashHead now? [y/N]'
