@@ -1,0 +1,39 @@
+[project]
+name = "vidcomp-flashhead"
+version = "0.1.0"
+description = "SoulX-FlashHead Lite talking-head avatar server for vidcomp (optional alternative to DITTO)"
+requires-python = "==3.12.*"
+dependencies = [
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+  # torch.compile on Windows (bundles its own C compiler; no Visual Studio needed)
+  "triton-windows>=3.7,<3.8",
+  "numpy>=2.0,<2.3",
+  "diffusers==0.39.0",
+  "transformers==4.57.3",
+  "accelerate",
+  "safetensors",
+  "einops",
+  "loguru",
+  "pyyaml",
+  "librosa==0.11.0",
+  "soundfile",
+  "pyloudnorm",
+  "imageio",
+  "imageio-ffmpeg",
+  "opencv-python-headless>=4.10,<5",
+  "fastapi",
+  "uvicorn",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

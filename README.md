@@ -3,7 +3,8 @@
 A voice assistant with a talking face that runs on your own Windows PC. You talk (or type), it answers out
 loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
 
-- **Talking avatar** from a single photo or drawing (DITTO, running on your NVIDIA GPU).
+- **Talking avatar** from a single photo or drawing, running on your NVIDIA GPU. Choose between two renderers:
+  DITTO (sharp, keeps the whole picture) and the optional FlashHead (livelier face with natural blinks).
 - **Speech recognition** with Whisper, running locally.
 - **Any language model** with an OpenAI-compatible API: LM Studio, Ollama, OpenAI, OpenRouter, Groq and others.
   The assistant can search the web, read pages, check the weather and remember things about you.
@@ -26,7 +27,7 @@ Inspired by [Yvette](https://github.com/MartinForsterNL/Yvette), with the remote
 |---|---|
 | System | Windows 10 (1809+) or Windows 11, 64-bit |
 | GPU | NVIDIA RTX 20xx / GTX 16xx or newer with 6 GB+ memory (8 GB+ recommended) and a current [driver](https://www.nvidia.com/drivers) |
-| Disk | about 15 GB (20 GB with OmniVoice) |
+| Disk | about 15 GB (plus 6 GB with OmniVoice, 8 GB with FlashHead) |
 | Internet | for the installation; afterwards only for cloud voices, cloud models and web search |
 
 No administrator rights are needed. Everything is installed inside the vidcomp folder.
@@ -40,7 +41,8 @@ No administrator rights are needed. Everything is installed inside the vidcomp f
 
    Avoid OneDrive folders: the models are large. Git is not needed on the computer you install on.
 2. Double-click **`install.bat`**.
-3. Wait. It downloads about 10 GB and takes 10 to 40 minutes. It asks one question: whether to add OmniVoice.
+3. Wait. It downloads about 10 GB and takes 10 to 40 minutes. It asks two questions: whether to add OmniVoice
+   (voice cloning) and whether to add FlashHead (the second avatar renderer).
 
 The installer does the following:
 - Checks the GPU, driver and disk space.
@@ -53,7 +55,7 @@ The installer does the following:
 If something fails, fix the reported problem and run `install.bat` again. Finished steps are skipped. Running it
 again later is also how to repair or update an installation.
 
-Command-line options: `install.bat -OmniVoice` (add OmniVoice without asking), `-Unattended` (no questions),
+Command-line options: `install.bat -OmniVoice` and `-FlashHead` (add them without asking), `-Unattended` (no questions),
 `-NoShortcut`, `-NoStart`.
 
 ## Set up a language model
@@ -147,9 +149,25 @@ the lip sync is unaffected. This adds about a tenth of a second per sentence.
 Add any portrait (photo or drawing, face clearly visible, looking roughly at the camera) under *Settings >
 Avatars*. vidcomp renders a short idle loop for it once, then animates each reply.
 
+Two renderers can animate the face. Choose one under *Settings > Avatars > Renderer*:
+
+| | DITTO (default) | FlashHead Lite (optional) |
+|---|---|---|
+| Picture | the whole image, up to 1024 px, sharp | a 512x512 head-and-shoulders crop, softer |
+| Face | steady, mostly keeps the expression of the photo | more mouth shapes, natural blinks |
+| GPU memory | about 4 GB | about 6 GB |
+| Speed on an RTX 3060 | about 16 frames/s (25 with half frame rate) | about 18 frames/s |
+| Head movement setting | yes | no |
+
+Real time is 25 frames/s; a slower GPU still works, but each sentence takes longer to start. FlashHead is a
+1.3B-parameter video model ([SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead)); install it from
+*Settings > Status* (about 8 GB) or with `install.bat -FlashHead`. Its very first start compiles it for your GPU,
+which takes a few minutes; later starts take about a minute. Switching renderers renders each avatar's idle loop
+once for the new one; vidcomp keeps both sets, so switching back is instant.
+
 ### Speed
 
-The video plays at 25 frames/s. If your GPU renders fewer than about 22 frames/s, vidcomp automatically
+The video plays at 25 frames/s. With DITTO, if your GPU renders fewer than about 22 frames/s, vidcomp automatically
 renders every other frame and repeats it ("half frame rate"). This keeps up in real time, and the lips are a
 little less smooth. On an RTX 3060, full rate renders at about 15 frames/s and half rate at about 25 frames/s,
 so it uses half rate. You can force either mode, or lower *Quality steps*, under *Settings > Avatars*. You can
@@ -195,7 +213,7 @@ works on the PC running vidcomp.
 | Folder | Contents |
 |---|---|
 | `data\` | your settings, characters, avatars, voices, memories, conversation history and logs |
-| `models\`, `engines\ditto\checkpoints\` | downloaded AI models |
+| `models\`, `engines\ditto\checkpoints\`, `engines\flashhead\checkpoints\` | downloaded AI models |
 | `.venv\`, `engines\*\.venv\`, `.tools\`, `.cache\` | Python and packages |
 
 To move vidcomp, move the folder and run `install.bat` once to refresh the shortcuts. To uninstall, delete the
@@ -216,7 +234,9 @@ folder and the two shortcuts. To keep your characters and settings, copy `data\`
   message without the picture.
 - **Company networks:** vidcomp uses the Windows certificate store and the Windows proxy setting, so it usually
   works behind company proxies and TLS inspection without changes.
-- Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `omnivoice.log`, `install.log`).
+- **FlashHead does not start or is very slow:** see `data\logs\flashhead.log`. Set *Settings > Avatars > Compile
+  for this GPU* to *Off* to rule out the compiler, or switch back to DITTO.
+- Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `flashhead.log`, `omnivoice.log`, `install.log`).
 
 ## Publishing and updating
 

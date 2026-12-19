@@ -3,6 +3,8 @@
     python scripts/setup_tasks.py ditto-src       download the DITTO source (pinned commit)
     python scripts/setup_tasks.py models          download DITTO, Whisper and Kokoro models
     python scripts/setup_tasks.py omnivoice-model download the OmniVoice model
+    python scripts/setup_tasks.py flashhead-src   download the SoulX-FlashHead source (pinned commit)
+    python scripts/setup_tasks.py flashhead-models download FlashHead Lite + wav2vec2 (about 8 GB)
     python scripts/setup_tasks.py password        create the admin password if none is set
     python scripts/setup_tasks.py set KEY VALUE   set a config value, e.g. avatar.decoder pytorch
     python scripts/setup_tasks.py icon            build web/icon.ico for the shortcut
@@ -42,6 +44,12 @@ DITTO_FILES = [
     "ditto_pytorch/models/warp_network.pth",
 ]
 
+FLASH_REPO = "Soul-AILab/SoulX-FlashHead"
+FLASH_COMMIT = "8ca0f753181ec972eb6eff8455638f0878a74317"
+FLASH_DIR = os.path.join(ROOT, "engines", "flashhead")
+FLASH_HF = "Soul-AILab/SoulX-FlashHead-1_3B"
+WAV2VEC_HF = "facebook/wav2vec2-base-960h"
+
 
 def say(msg):
     print(f"  {msg}", flush=True)
@@ -64,23 +72,23 @@ def retry(fn, what, attempts=4):
 # ---------------------------------------------------------------------------
 
 
-def ditto_src():
-    src = os.path.join(DITTO_DIR, "src")
-    marker = os.path.join(src, ".commit")
-    if os.path.isfile(marker) and open(marker).read().strip() == DITTO_COMMIT:
-        say("DITTO source already present")
+def _github_src(repo, commit, dest, label, skip=()):
+    """Download a GitHub repository at a pinned commit into dest (replacing it)."""
+    marker = os.path.join(dest, ".commit")
+    if os.path.isfile(marker) and open(marker).read().strip() == commit:
+        say(f"{label} source already present")
         return
     import httpx
-    url = f"https://codeload.github.com/{DITTO_REPO}/zip/{DITTO_COMMIT}"
-    say(f"downloading DITTO source ({DITTO_COMMIT[:8]})")
+    url = f"https://codeload.github.com/{repo}/zip/{commit}"
+    say(f"downloading {label} source ({commit[:8]})")
 
     def get():
         r = httpx.get(url, timeout=120, follow_redirects=True)
         r.raise_for_status()
         return r.content
 
-    data = retry(get, "DITTO source download")
-    tmp = src + ".new"
+    data = retry(get, f"{label} source download")
+    tmp = dest + ".new"
     shutil.rmtree(tmp, ignore_errors=True)
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         top = z.namelist()[0].split("/")[0] + "/"
@@ -88,15 +96,26 @@ def ditto_src():
             if m.is_dir() or not m.filename.startswith(top):
                 continue
             rel = m.filename[len(top):]
+            if rel.startswith(tuple(skip)):
+                continue
             dst = os.path.join(tmp, *rel.split("/"))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with z.open(m) as fi, open(dst, "wb") as fo:
                 shutil.copyfileobj(fi, fo)
-    shutil.rmtree(src, ignore_errors=True)
-    os.replace(tmp, src)
+    shutil.rmtree(dest, ignore_errors=True)
+    os.replace(tmp, dest)
     with open(marker, "w") as f:
-        f.write(DITTO_COMMIT)
-    say("DITTO source ready")
+        f.write(commit)
+    say(f"{label} source ready")
+
+
+def ditto_src():
+    _github_src(DITTO_REPO, DITTO_COMMIT, os.path.join(DITTO_DIR, "src"), "DITTO")
+
+
+def flashhead_src():
+    # assets/ holds the paper PDF and logos; examples/ is kept for the self-test
+    _github_src(FLASH_REPO, FLASH_COMMIT, os.path.join(FLASH_DIR, "src"), "FlashHead", skip=("assets/",))
 
 
 def models():
@@ -127,6 +146,50 @@ def omnivoice_model():
     say("OmniVoice model (3 GB; skipped if already downloaded)")
     retry(lambda: snapshot_download("k2-fsa/OmniVoice"), "OmniVoice download")
     say("OmniVoice model ready")
+
+
+def flashhead_models():
+    """FlashHead Lite (transformer + LTX video VAE) and the wav2vec2 audio encoder.
+    The transformer ships as float32 (6.1 GB); it runs in bfloat16, so it is
+    stored as bfloat16 (3 GB) to halve the load time at every start."""
+    from huggingface_hub import snapshot_download
+
+    ck = os.path.join(FLASH_DIR, "checkpoints")
+    model_dir = os.path.join(ck, "SoulX-FlashHead-1_3B")
+    done = os.path.join(model_dir, "Model_Lite", "bf16.ok")
+    if os.path.isfile(done):
+        say("FlashHead model already present")
+    else:
+        say("downloading FlashHead Lite (about 7.8 GB)")
+        retry(lambda: snapshot_download(FLASH_HF, local_dir=model_dir,
+                                        allow_patterns=["Model_Lite/*", "VAE_LTX/*", "README.md"]),
+              "FlashHead download")
+        say("converting the model to bfloat16 (one-time)")
+        import torch
+        from safetensors import safe_open
+        from safetensors.torch import save_file
+        f = os.path.join(model_dir, "Model_Lite", "diffusion_pytorch_model.safetensors")
+        sd = {}
+        with safe_open(f, "pt") as src:          # one tensor at a time: ~3 GB of memory, not 9
+            for k in src.keys():
+                v = src.get_tensor(k)
+                sd[k] = v.to(torch.bfloat16) if v.is_floating_point() else v
+        save_file(sd, f + ".tmp", metadata={"format": "pt"})
+        del sd
+        os.replace(f + ".tmp", f)
+        shutil.rmtree(os.path.join(model_dir, ".cache"), ignore_errors=True)  # stale download metadata
+        with open(done, "w") as fo:
+            fo.write("bfloat16")
+    w2v = os.path.join(ck, "wav2vec2-base-960h")
+    if os.path.isfile(os.path.join(w2v, "model.safetensors")):
+        say("wav2vec2 already present")
+    else:
+        say("downloading wav2vec2 (360 MB)")
+        retry(lambda: snapshot_download(WAV2VEC_HF, local_dir=w2v,
+                                        allow_patterns=["*.json", "*.txt", "model.safetensors"]),
+              "wav2vec2 download")
+        shutil.rmtree(os.path.join(w2v, ".cache"), ignore_errors=True)
+    say("FlashHead models ready")
 
 
 def _alphabet_pw():
@@ -181,6 +244,10 @@ if __name__ == "__main__":
             models()
         elif cmd == "omnivoice-model":
             omnivoice_model()
+        elif cmd == "flashhead-src":
+            flashhead_src()
+        elif cmd == "flashhead-models":
+            flashhead_models()
         elif cmd == "password":
             password()
         elif cmd == "set":

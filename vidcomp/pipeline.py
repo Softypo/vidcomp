@@ -213,7 +213,7 @@ def _respond(t: Turn):
                 cv.notify_all()
             out = os.path.join(t.dir, f"v_{job['i']}.mp4")
             try:
-                r = avatars.render(job["wav"], c.get("avatar") or "default", out)
+                r = avatars.render(job["wav"], c.get("avatar") or "default", out, follows=job["i"] > 0)
                 url = t.url(f"v_{job['i']}.mp4")
                 for clip in t.clips:
                     if clip["i"] == job["i"]:

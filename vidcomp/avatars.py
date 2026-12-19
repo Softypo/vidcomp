@@ -1,4 +1,12 @@
-"""Avatar images, their idle loops, and the DITTO renderer process."""
+"""Avatar images, their idle loops, and the avatar renderer process.
+
+Two renderers share one HTTP interface (/health, /render, /idle, /prepare,
+/prefetch), each in its own engine folder and venv:
+  ditto      DITTO (always installed): sharp, keeps the original picture
+  flashhead  SoulX-FlashHead Lite (optional install): livelier face, 512x512
+Settings > Avatars picks one (config avatar.engine). Idle loops are kept per
+renderer, so switching back and forth does not re-render them.
+"""
 from __future__ import annotations
 
 import json
@@ -26,13 +34,45 @@ def _warmup_image():
     return image_path(items[0]["id"]) if items else ""
 
 
-PROC = EngineProcess(
+def _fh_cfg():
+    return _cfg().get("flashhead") or {}
+
+
+DITTO = EngineProcess(
     "ditto", "ditto_server.py",
     args_fn=lambda: ["--port", str(_cfg().get("port", 8902)), "--decoder", str(_cfg().get("decoder", "auto")),
                      "--warmup", _warmup_image()] + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_cfg().get("port", 8902)),
     start_timeout=1800,  # first start builds the TensorRT engine
 )
+
+FLASHHEAD = EngineProcess(
+    "flashhead", "flashhead_server.py",
+    args_fn=lambda: ["--port", str(_fh_cfg().get("port", 8903)), "--warmup", _warmup_image(),
+                     "--steps", str(_fh_cfg().get("steps", 4))]
+                    + ([] if _fh_cfg().get("compile", True) else ["--no-compile"])
+                    + (["--audio-cpu"] if gpu.saver() else []),
+    port_fn=lambda: int(_fh_cfg().get("port", 8903)),
+    start_timeout=1800,  # first start compiles the model for this GPU
+)
+
+PROCS = {"ditto": DITTO, "flashhead": FLASHHEAD}
+LABELS = {"ditto": "DITTO", "flashhead": "FlashHead Lite"}
+
+
+def wanted_engine() -> str:
+    e = str(_cfg().get("engine", "ditto")).lower()
+    return e if e in PROCS else "ditto"
+
+
+def engine() -> str:
+    """The renderer in use: the chosen one, or DITTO if that is not installed."""
+    e = wanted_engine()
+    return e if PROCS[e].installed() else "ditto"
+
+
+def proc() -> EngineProcess:
+    return PROCS[engine()]
 
 _lock = threading.Lock()
 _idle_queue: list[str] = []
@@ -50,8 +90,13 @@ def image_path(aid: str) -> str:
     return os.path.join(_dir(aid), "image.png")
 
 
-def idle_path(aid: str) -> str:
-    return os.path.join(_dir(aid), "idle.mp4")
+def idle_path(aid: str, eng: str | None = None) -> str:
+    eng = eng or engine()
+    return os.path.join(_dir(aid), "idle.mp4" if eng == "ditto" else f"idle_{eng}.mp4")
+
+
+def _status_key(eng: str) -> str:
+    return "idle_status" if eng == "ditto" else f"idle_status_{eng}"
 
 
 def _meta(aid: str) -> dict:
@@ -74,13 +119,15 @@ def get(aid: str) -> dict | None:
     except ValueError:
         return None
     m = _meta(aid)
+    eng = engine()
     v = int(os.path.getmtime(image_path(aid)))
-    idle_ok = os.path.isfile(idle_path(aid))
+    ip = idle_path(aid, eng)
+    idle_ok = os.path.isfile(ip)
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
-            "idle_url": f"/data/avatars/{aid}/idle.mp4?v={int(os.path.getmtime(idle_path(aid)))}" if idle_ok else "",
-            "idle_status": "ready" if idle_ok else m.get("idle_status", "pending")}
+            "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
+            "idle_status": "ready" if idle_ok else m.get(_status_key(eng), "pending")}
 
 
 def list_all() -> list[dict]:
@@ -126,7 +173,7 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
         shutil.rmtree(_dir(aid), ignore_errors=True)
         raise
     _save_meta(aid, {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
-                     "idle_status": "pending"})
+                     _status_key(engine()): "pending"})
     queue_idle(aid)
     return get(aid)
 
@@ -140,8 +187,14 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None) 
         m["head_motion"] = float(head_motion)
         regen = True
     _save_meta(aid, m)
-    if regen:
-        queue_idle(aid)
+    if regen:   # head movement only affects DITTO's idle loop
+        if engine() == "ditto":
+            queue_idle(aid)
+        else:
+            try:
+                os.remove(idle_path(aid, "ditto"))
+            except OSError:
+                pass
     return get(aid)
 
 
@@ -164,7 +217,7 @@ def ensure_default():
 
 def queue_idle(aid: str):
     m = _meta(aid)
-    m["idle_status"] = "pending"
+    m[_status_key(engine())] = "pending"
     _save_meta(aid, m)
     with _idle_cv:
         if aid not in _idle_queue:
@@ -180,26 +233,30 @@ def _idle_worker():
             aid = _idle_queue.pop(0)
         if not os.path.isfile(image_path(aid)):
             continue
+        eng = engine()
+        p = PROCS[eng]
+        key = _status_key(eng)
         try:
-            PROC.ensure(wait=True)
+            p.ensure(wait=True)
             m = _meta(aid)
-            m["idle_status"] = "rendering"
+            m[key] = "rendering"
             _save_meta(aid, m)
-            tmp = idle_path(aid) + ".tmp.mp4"
-            r = httpx.post(PROC.url + "/idle", timeout=1800, json={
+            tmp = idle_path(aid, eng) + ".tmp.mp4"
+            r = httpx.post(p.url + "/idle", timeout=1800, json={
                 "image_path": image_path(aid), "out_path": tmp,
                 "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0))})
             if r.status_code != 200:
                 raise RuntimeError(r.text[:300])
-            os.replace(tmp, idle_path(aid))
-            m["idle_status"] = "ready"
+            os.replace(tmp, idle_path(aid, eng))
+            m = _meta(aid)
+            m[key] = "ready"
             _save_meta(aid, m)
-            log.info(f"idle loop ready for avatar {aid}")
+            log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
         except Exception as e:
-            log.error(f"idle loop for {aid} failed: {e}")
+            log.error(f"idle loop for {aid} ({LABELS[eng]}) failed: {e}")
             if os.path.isdir(_dir(aid)):
                 m = _meta(aid)
-                m["idle_status"] = "error"
+                m[key] = "error"
                 _save_meta(aid, m)
 
 
@@ -209,21 +266,54 @@ def start_background():
             queue_idle(a["id"])   # no-op for ids already queued
     threading.Thread(target=_idle_worker, daemon=True).start()
 
-    def boot():
+    if wanted_engine() != engine():
+        log.warning(f"{LABELS[wanted_engine()]} is chosen but not installed; using {LABELS[engine()]}")
+    _boot()
+
+
+def _boot():
+    eng = engine()
+
+    def run():
         try:
-            PROC.ensure(wait=True)
-            log.info("avatar renderer ready")
+            PROCS[eng].ensure(wait=True)
+            log.info(f"avatar renderer ready ({LABELS[eng]})")
         except Exception as e:
-            log.error(f"avatar renderer failed to start: {e}")
-    threading.Thread(target=boot, daemon=True).start()
+            log.error(f"avatar renderer ({LABELS[eng]}) failed to start: {e}")
+    threading.Thread(target=run, daemon=True).start()
+
+
+def restart():
+    """Restart the renderer in use (after a settings change)."""
+    p = proc()
+    p.stop()
+    p.ensure(wait=False)
+
+
+def switch_engine():
+    """Called after avatar.engine changed: stop the other renderer (frees its
+    GPU memory), start the chosen one, and render the idle loops it lacks."""
+    eng = engine()
+    for name, p in PROCS.items():
+        if name != eng:
+            p.stop()
+    log.info(f"avatar renderer: {LABELS[eng]}")
+    _boot()
+    for a in list_all():
+        if not os.path.isfile(idle_path(a["id"], eng)):
+            queue_idle(a["id"])
 
 
 def status() -> dict:
-    h = PROC.health() if PROC.running() else None
-    return {"installed": PROC.installed(), "running": PROC.running(),
-            "ready": bool(h and h.get("ok")), "loading": bool(h and h.get("loading")) or (PROC.running() and not h),
-            "error": (h or {}).get("error") or PROC.error, "decoder": (h or {}).get("decoder"),
-            "fps": (h or {}).get("fps", 0.0), "gpu": (h or {}).get("gpu")}
+    eng = engine()
+    p = PROCS[eng]
+    h = p.health() if p.running() else None
+    return {"engine": eng, "label": LABELS[eng], "wanted": wanted_engine(),
+            "installed": p.installed(), "running": p.running(),
+            "ready": bool(h and h.get("ok")), "loading": bool(h and h.get("loading")) or (p.running() and not h),
+            "error": (h or {}).get("error") or p.error, "decoder": (h or {}).get("decoder"),
+            "fps": (h or {}).get("fps", 0.0), "gpu": (h or {}).get("gpu"),
+            "engines": {n: {"label": LABELS[n], "installed": q.installed()} for n, q in PROCS.items()}}
 
 
 def _half_rate() -> bool:
@@ -232,7 +322,7 @@ def _half_rate() -> bool:
         return True
     if mode in ("off", "false", "0"):
         return False
-    h = PROC.health() or {}
+    h = DITTO.health() or {}
     fps = float(h.get("fps") or 0)
     return 0 < fps < 22
 
@@ -240,25 +330,31 @@ def _half_rate() -> bool:
 def prefetch(wav_path: str):
     """Let the renderer analyse a clip's audio ahead of its render (only does
     something when the audio analysis runs on the CPU)."""
-    if not PROC.running():
+    if engine() != "ditto" or not DITTO.running():
         return
     try:
-        httpx.post(PROC.url + "/prefetch", json={"audio_path": wav_path}, timeout=2)
+        httpx.post(DITTO.url + "/prefetch", json={"audio_path": wav_path}, timeout=2)
     except Exception:
         pass
 
 
-def render(wav_path: str, aid: str, out_path: str) -> dict:
-    """Render one lip-synced clip (speech audio muxed in). Blocks until done."""
-    PROC.ensure(wait=True)
+def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dict:
+    """Render one lip-synced clip (speech audio muxed in). Blocks until done.
+    follows: the clip plays right after the previous one of the same reply
+    (FlashHead then continues the motion from where that clip ended)."""
+    eng = engine()
+    p = PROCS[eng]
+    p.ensure(wait=True)
     a = get(aid) or (list_all() or [None])[0]
     if a is None:
         raise RuntimeError("no avatar image available")
-    r = httpx.post(PROC.url + "/render", timeout=1800, json={
-        "audio_path": wav_path, "image_path": image_path(a["id"]), "out_path": out_path,
-        "head_motion": float(a.get("head_motion", 1.0)),
-        "sampling_timesteps": int(_cfg().get("sampling_timesteps", 50)),
-        "half_rate": _half_rate(), "mux_audio": True})
+    req = {"audio_path": wav_path, "image_path": image_path(a["id"]), "out_path": out_path, "mux_audio": True}
+    if eng == "ditto":
+        req.update(head_motion=float(a.get("head_motion", 1.0)),
+                   sampling_timesteps=int(_cfg().get("sampling_timesteps", 50)), half_rate=_half_rate())
+    else:
+        req.update(continue_motion=bool(follows))
+    r = httpx.post(p.url + "/render", timeout=1800, json=req)
     if r.status_code != 200:
         raise RuntimeError(f"avatar render failed: {r.text[:300]}")
     return r.json()

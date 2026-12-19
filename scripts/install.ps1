@@ -6,10 +6,12 @@
 #
 #   install.bat                 normal install (asks about optional parts)
 #   install.bat -OmniVoice      also install OmniVoice (voice cloning)
-#   install.bat -Unattended     no questions (OmniVoice skipped unless -OmniVoice)
+#   install.bat -FlashHead      also install FlashHead (alternative avatar renderer)
+#   install.bat -Unattended     no questions (optional parts skipped unless named)
 
 param(
     [switch]$OmniVoice,
+    [switch]$FlashHead,
     [switch]$Unattended,
     [switch]$NoShortcut,
     [switch]$NoStart
@@ -53,16 +55,16 @@ function Invoke-Tool([string]$what, [string]$exe, [string[]]$argv) {
     $ErrorActionPreference = $old
     if ($code -ne 0) { Stop-Install "$what failed (exit code $code)." }
 }
-# Run the avatar renderer self-test: full output to a log file, only its own
+# Run an avatar renderer self-test: full output to a log file, only its own
 # status lines on screen. Returns $true on success.
-function Test-Renderer([string[]]$argv) {
-    $logFile = Join-Path $Root 'data\logs\ditto-selftest.log'
+function Test-Renderer([string[]]$argv, [string]$py = $DittoPy, [string]$tag = 'ditto') {
+    $logFile = Join-Path $Root "data\logs\$tag-selftest.log"
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $DittoPy @argv 2>&1 | ForEach-Object {
+    & $py @argv 2>&1 | ForEach-Object {
         $s = "$_"
         Add-Content -Path $logFile -Value $s
-        if ($s -match '\[ditto\] (.*)$') { Write-Host "      $($Matches[1])" }
+        if ($s -match "\[$tag\] (.*)$") { Write-Host "      $($Matches[1])" }
     }
     $code = $LASTEXITCODE
     $ErrorActionPreference = $old
@@ -238,6 +240,37 @@ if (-not $wantOmni -and -not $Unattended -and -not $omniInstalled) {
 if ($wantOmni -or $omniInstalled) {
     Invoke-Tool 'Installing OmniVoice' $Uv @('sync', '--frozen', '--project', $OmniDir)
     Invoke-Tool 'Downloading the OmniVoice model' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'omnivoice-model')
+}
+
+$wantFlash = $FlashHead.IsPresent
+$FlashDir = Join-Path $Root 'engines\flashhead'
+$FlashPy = Join-Path $FlashDir '.venv\Scripts\python.exe'
+$flashInstalled = Test-Path $FlashPy
+if (-not $wantFlash -and -not $Unattended -and -not $flashInstalled) {
+    Write-Host ''
+    Write-Host '      Optional: FlashHead is a second avatar renderer with a livelier face (more mouth'
+    Write-Host '      shapes, natural blinks) at 512x512. It needs about 6 GB of GPU memory and a fast'
+    Write-Host '      card for real time (RTX 4070 or better). About 8 GB more; you can also add it later'
+    Write-Host '      from Settings > Status, and switch renderers in Settings > Avatars.'
+    $a = Read-Host '      Install FlashHead now? [y/N]'
+    $wantFlash = $a -match '^(y|yes)$'
+}
+if ($wantFlash -or $flashInstalled) {
+    Invoke-Tool 'Downloading the FlashHead source' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'flashhead-src')
+    Invoke-Tool 'Installing FlashHead' $Uv @('sync', '--frozen', '--project', $FlashDir)
+    Invoke-Tool 'Downloading the FlashHead model' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'flashhead-models')
+    $fmarker = Join-Path $FlashDir 'compile_cache\selftest.ok'
+    if ((Test-Path $fmarker) -and ((Get-Content $fmarker -Raw).Trim() -eq $sig)) {
+        Write-Note 'FlashHead is already compiled for this GPU and driver.'
+    } else {
+        Write-Note 'Compiling FlashHead for your GPU and rendering a test clip (3-8 minutes).'
+        New-Item -ItemType Directory -Force (Join-Path $FlashDir 'compile_cache') | Out-Null
+        if (Test-Renderer @((Join-Path $FlashDir 'flashhead_server.py'), '--selftest') $FlashPy 'flashhead') {
+            Set-Content -Path $fmarker -Value $sig
+        } else {
+            Write-Warn 'the FlashHead test failed (details in data\logs\flashhead-selftest.log); DITTO still works. Choose the renderer in Settings > Avatars.'
+        }
+    }
 }
 
 $info = & $Py (Join-Path $Root 'scripts\setup_tasks.py') password

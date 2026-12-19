@@ -9,6 +9,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -411,8 +412,9 @@ async def save_settings(request: Request):
     merged = config.unmask(new, old)
     saver_before = gpu.saver()
     stt_changed = merged.get("stt") != old.get("stt")
-    avatar_changed = {k: (merged.get("avatar") or {}).get(k) for k in ("port", "decoder")} != \
-        {k: (old.get("avatar") or {}).get(k) for k in ("port", "decoder")}
+    engine_before = avatars.engine()
+    ma, oa = merged.get("avatar") or {}, old.get("avatar") or {}
+    avatar_changed = any(ma.get(k) != oa.get(k) for k in ("port", "decoder", "flashhead"))
     config.save(merged)
     _voice_cache.clear()
     if stt_changed:
@@ -422,8 +424,10 @@ async def save_settings(request: Request):
     if saver_changed:
         log.info(f"GPU memory saver {'on' if gpu.saver() else 'off'}")
         threading.Thread(target=_reload_kokoro, daemon=True).start()
-    if avatar_changed or saver_changed:
-        threading.Thread(target=lambda: (avatars.PROC.stop(), avatars.PROC.ensure(wait=False)), daemon=True).start()
+    if avatars.engine() != engine_before:
+        threading.Thread(target=avatars.switch_engine, daemon=True).start()
+    elif avatar_changed or saver_changed:
+        threading.Thread(target=avatars.restart, daemon=True).start()
     return config.masked(config.get())
 
 
@@ -514,13 +518,15 @@ def status():
         "omnivoice": {"installed": OMNI_PROC.installed(), "running": OMNI_PROC.running(),
                       "ready": OMNI_PROC.running() and OMNI_PROC.ready(), "error": OMNI_PROC.error,
                       "install": _install_jobs.get("omnivoice")},
+        "flashhead": {"installed": avatars.FLASHHEAD.installed(), "in_use": avatars.engine() == "flashhead",
+                      "install": _install_jobs.get("flashhead")},
         "logs": list(RING)[-80:],
     }
 
 
 @app.post("/api/engines/{name}/restart")
 def engine_restart(name: str):
-    proc = {"ditto": avatars.PROC, "omnivoice": OMNI_PROC}.get(name)
+    proc = {"ditto": avatars.DITTO, "flashhead": avatars.FLASHHEAD, "omnivoice": OMNI_PROC}.get(name)
     if not proc:
         raise HTTPException(404, "unknown engine")
     proc.stop()
@@ -530,7 +536,7 @@ def engine_restart(name: str):
 
 @app.post("/api/engines/{name}/stop")
 def engine_stop(name: str):
-    proc = {"ditto": avatars.PROC, "omnivoice": OMNI_PROC}.get(name)
+    proc = {"ditto": avatars.DITTO, "flashhead": avatars.FLASHHEAD, "omnivoice": OMNI_PROC}.get(name)
     if proc:
         proc.stop()
     return {"ok": True}
@@ -541,28 +547,57 @@ def _uv() -> str:
     return local if os.path.isfile(local) else (shutil.which("uv") or "uv")
 
 
-@app.post("/api/engines/omnivoice/install")
-def install_omnivoice():
-    job = _install_jobs.get("omnivoice")
+def _install_steps(name: str) -> list[tuple[str, list[str]]]:
+    setup = [sys.executable, os.path.join(paths.ROOT, "scripts", "setup_tasks.py")]
+    sync = [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, name)]
+    if name == "omnivoice":
+        return [("Installing OmniVoice", sync)]
+    return [("Downloading the FlashHead source", setup + ["flashhead-src"]),
+            ("Installing the FlashHead packages", sync),
+            ("Downloading the FlashHead model (about 8 GB)", setup + ["flashhead-models"])]
+
+
+_INSTALL_DONE = {
+    "omnivoice": "Installed. The model (about 3 GB) downloads on first use.",
+    "flashhead": "Installed. Choose FlashHead in Settings > Avatars; its first start compiles it for your GPU "
+                 "(a few minutes).",
+}
+
+
+@app.post("/api/engines/{name}/install")
+def install_engine(name: str):
+    if name not in _INSTALL_DONE:
+        raise HTTPException(404, "unknown engine")
+    job = _install_jobs.get(name)
     if job and job.get("state") == "running":
         return job
     job = {"state": "running", "log": [], "started": time.time()}
-    _install_jobs["omnivoice"] = job
+    _install_jobs[name] = job
 
     def run():
         env = dict(os.environ)
         env.setdefault("UV_CACHE_DIR", os.path.join(paths.ROOT, ".cache", "uv"))
         env.setdefault("UV_PYTHON_INSTALL_DIR", os.path.join(paths.ROOT, ".tools", "python"))
         env["UV_PYTHON_PREFERENCE"] = "only-managed"
+        env.setdefault("UV_LINK_MODE", "hardlink")
+        env["PYTHONIOENCODING"] = "utf-8"
         try:
-            p = subprocess.Popen([_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, "omnivoice")],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            for line in p.stdout:
-                job["log"] = (job["log"] + [line.rstrip()])[-40:]
-            job["state"] = "done" if p.wait() == 0 else "failed"
-            if job["state"] == "done":
-                job["log"].append("Installed. The model (about 3 GB) downloads on first use.")
+            for what, cmd in _install_steps(name):
+                job["log"] = (job["log"] + [f"== {what}"])[-40:]
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                     encoding="utf-8", errors="replace",
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                for line in p.stdout:
+                    line = line.rstrip()
+                    if line:
+                        job["log"] = (job["log"] + [line[-300:]])[-40:]
+                if p.wait() != 0:
+                    job["state"] = "failed"
+                    job["log"].append(f"{what} failed (exit code {p.returncode}).")
+                    return
+            job["state"] = "done"
+            job["log"].append(_INSTALL_DONE[name])
+            log.info(f"{name} installed")
         except Exception as ex:
             job["state"] = "failed"
             job["log"].append(str(ex))

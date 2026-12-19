@@ -145,7 +145,7 @@ const TABS = {
       let s;
       try { s = await api("/api/status"); } catch (e) { return; }
       const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
-      const a = s.avatar, o = s.omnivoice, g = s.gpu, m = s.llm || {};
+      const a = s.avatar, o = s.omnivoice, f = s.flashhead, g = s.gpu, m = s.llm || {};
       const omniInstall = o.install;
       saverNote.textContent = s.saver.on ? "Currently on." : "Currently off.";
       const llmCard = h("div", { class: "card" }, h("h3", {}, "Language model"),
@@ -171,13 +171,15 @@ const TABS = {
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Load"), h("span", {}, g.util + "%")),
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Driver"), h("span", {}, g.driver))]
               : h("p", { class: "muted" }, "nvidia-smi not found.")),
-          h("div", { class: "card" }, h("h3", {}, "Avatar renderer (DITTO)"),
+          h("div", { class: "card" }, h("h3", {}, `Avatar renderer (${a.label || "DITTO"})`),
             h("div", { class: "stat" }, h("span", { class: "muted" }, "State"),
               a.ready ? pill(true, "ready") : a.error ? pill(false, "", "error") : a.running ? pill(false, "", "loading", true) : pill(false, "", "stopped", true)),
-            h("div", { class: "stat" }, h("span", { class: "muted" }, "Decoder"), h("span", {}, a.decoder || "-")),
-            h("div", { class: "stat" }, h("span", { class: "muted" }, "Speed"), h("span", {}, a.fps ? `${a.fps.toFixed(1)} frames/s (real time = 25)` + ((S.avatar.half_rate === "auto" && a.fps < 22) || S.avatar.half_rate === "on" ? " \u00b7 half frame rate on" : "") : "-")),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, a.engine === "ditto" ? "Decoder" : "Model"), h("span", {}, a.decoder || "-")),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Speed"), h("span", {}, a.fps ? `${a.fps.toFixed(1)} frames/s (real time = 25)` + (a.engine === "ditto" && ((S.avatar.half_rate === "auto" && a.fps < 22) || S.avatar.half_rate === "on") ? " \u00b7 half frame rate on" : "") : "-")),
+            a.wanted && a.wanted !== a.engine ? h("p", { class: "small", style: "color:var(--warn)" }, `${a.engines[a.wanted].label} is chosen in Avatars but not installed, so ${a.label} is used. Install it below.`) : null,
             a.error ? h("p", { class: "small", style: "color:var(--bad)" }, a.error) : null,
-            h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/ditto/restart", { method: "POST" })) }, "Restart"))),
+            h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api(`/api/engines/${a.engine || "ditto"}/restart`, { method: "POST" })) }, "Restart"),
+              h("a", { href: "#avatars", class: "small", style: "align-self:center" }, "Change renderer"))),
           h("div", { class: "card" }, h("h3", {}, "Speech recognition"),
             h("div", { class: "stat" }, h("span", { class: "muted" }, "Engine"), h("span", {}, s.stt.engine)),
             h("div", { class: "stat" }, h("span", { class: "muted" }, "Model"), s.stt.engine === "whisper" ? (s.stt.loaded ? pill(true, s.stt.model) : pill(false, "", "loading", true)) : h("span", {}, "remote"))),
@@ -192,7 +194,17 @@ const TABS = {
                  omniInstall && omniInstall.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
                    h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/omnivoice/install", { method: "POST" })) },
                      omniInstall && omniInstall.state === "failed" ? "Retry install" : "Install OmniVoice"))],
-            omniInstall && omniInstall.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, omniInstall.log.slice(-8).join("\n")) : null)),
+            omniInstall && omniInstall.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, omniInstall.log.slice(-8).join("\n")) : null),
+          h("div", { class: "card" }, h("h3", {}, "FlashHead (alternative avatar renderer)"),
+            f.installed
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), f.in_use ? pill(true, "in use") : h("span", { class: "muted" }, "installed, not in use")),
+                 h("p", { class: "muted small" }, "Switch between DITTO and FlashHead in ", h("a", { href: "#avatars" }, "Avatars"), ".")]
+              : [h("p", { class: "muted small" }, "Optional. A livelier face than DITTO (more mouth shapes, natural blinks) at 512x512, using about 6 GB of GPU memory. " +
+                   "Real time needs a fast card (RTX 4070 or better); slower cards still work, the face just starts a little later. Downloads about 8 GB."),
+                 f.install && f.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
+                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/flashhead/install", { method: "POST" })) },
+                     f.install && f.install.state === "failed" ? "Retry install" : "Install FlashHead"))],
+            f.install && f.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, f.install.log.slice(-8).join("\n")) : null)),
         h("h2", {}, "Log"),
         h("div", { class: "logbox", id: "logbox" }, s.logs.map((l) => h("div", { class: l.level }, `${l.t}  ${l.msg}`))),
         h("p", { class: "muted small" }, "Full logs are in the data\\logs folder."),
@@ -277,7 +289,14 @@ const TABS = {
   // ---------------------------------------------------------------------
   async avatars() {
     const list = h("div", { class: "grid" });
+    const renderer = h("div", { class: "card" });
     const av = S.avatar;
+    av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4 }, av.flashhead || {});
+    av.engine = av.engine || "ditto";
+    const startEngine = av.engine;
+    const st = await api("/api/status").catch(() => ({ flashhead: { installed: false } }));
+    const fhInstalled = !!st.flashhead.installed;
+    const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const up = { name: "", head_motion: 1.0 };
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
     main.replaceChildren(
@@ -285,21 +304,43 @@ const TABS = {
       h("p", { class: "lead" }, "Any portrait photo or drawing with a clearly visible face, looking roughly at the camera. Each avatar gets a short idle loop rendered once."),
       h("div", { class: "card" }, h("h3", {}, "Add an avatar"),
         h("div", { class: "form" }, field("Image", file), field("Name", text(up, "name", { placeholder: "e.g. Ava" })),
-          field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), "0 = still, 1 = natural, 2 = lively")),
+          field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), dittoOnly("0 = still, 1 = natural, 2 = lively"))),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           if (!file.files[0]) throw new Error("choose an image");
           const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion);
           await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
         }) }, "Upload"))),
       list,
-      h("h2", {}, "Renderer settings"),
-      h("div", { class: "card" },
+      h("h2", {}, "Renderer"),
+      renderer);
+    function drawRenderer() {
+      const fh = av.flashhead;
+      renderer.replaceChildren(
         h("div", { class: "form" },
-          field("Quality steps", range(av, "sampling_timesteps", 10, 50, 5), "Motion quality. Fewer steps render faster; 50 is best."),
-          field("Half frame rate", select(av, "half_rate", [["auto", "Automatic (when the GPU is too slow for real time)"], ["off", "Off (smoothest)"], ["on", "On (about 2x faster)"]])),
-          field("Decoder", select(av, "decoder", [["auto", "Automatic (TensorRT if possible)"], ["tensorrt", "TensorRT (fastest)"], ["pytorch", "PyTorch (no build step)"]]), "Changing it restarts the renderer."),
+          field("Animate the face with", select(av, "engine", [
+            ["ditto", "DITTO: sharp, keeps the whole picture, less GPU memory"],
+            ["flashhead", "FlashHead Lite: livelier mouth and blinks, 512 px head-and-shoulders" + (fhInstalled ? "" : " (not installed)")]], drawRenderer),
+            av.engine === "flashhead" && !fhInstalled
+              ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 8 GB). Until then DITTO is used.")
+              : "Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
           field("Idle loop length (s)", text(av, "idle_seconds", { type: "number" }))),
-        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))));
+        av.engine === "ditto"
+          ? h("div", { class: "form", style: "margin-top:12px" },
+              field("Quality steps", range(av, "sampling_timesteps", 10, 50, 5), "Motion quality. Fewer steps render faster; 50 is best."),
+              field("Half frame rate", select(av, "half_rate", [["auto", "Automatic (when the GPU is too slow for real time)"], ["off", "Off (smoothest)"], ["on", "On (about 2x faster)"]])),
+              field("Decoder", select(av, "decoder", [["auto", "Automatic (TensorRT if possible)"], ["tensorrt", "TensorRT (fastest)"], ["pytorch", "PyTorch (no build step)"]]), "Changing it restarts the renderer."))
+          : h("div", { class: "form", style: "margin-top:12px" },
+              field("Denoising steps", select(fh, "steps", [[4, "4 (best)"], [2, "2 (faster, a little rougher)"]], (v) => { fh.steps = Number(v); }),
+                "Each step costs about a fifth of the render time."),
+              field("Compile for this GPU", select(fh, "compile", [["true", "On (about 25% faster)"], ["false", "Off (starts in seconds)"]], (v) => { fh.compile = v === "true"; }),
+                "On: the very first start takes a few extra minutes; later starts reuse the result. Changing either restarts the renderer.")),
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
+          const switched = av.engine !== startEngine;
+          await saveSettings(switched ? "Saved. Switching the renderer; the idle loops render again for it." : "Saved");
+          if (switched) TABS.avatars();
+        }) }, "Save")));
+    }
+    drawRenderer();
 
     const draw = async () => {
       const items = await api("/api/avatars");
@@ -310,7 +351,7 @@ const TABS = {
           h("div", { class: "row", style: "margin-top:10px" }, h("strong", { class: "grow" }, a.name),
             h("span", { class: "pill " + (a.idle_status === "ready" ? "ok" : a.idle_status === "error" ? "bad" : "warn") }, a.idle_status === "ready" ? "ready" : a.idle_status === "error" ? "idle failed" : "rendering idle...")),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
-          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement"), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
+          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)")), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),

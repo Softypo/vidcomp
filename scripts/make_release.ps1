@@ -16,7 +16,8 @@ $include = @(
     'scripts\install.ps1', 'scripts\setup_tasks.py', 'scripts\make_release.ps1',
     'engines\ditto\pyproject.toml', 'engines\ditto\uv.lock', 'engines\ditto\ditto_server.py',
     'engines\ditto\accel.py', 'engines\ditto\compat.py',
-    'engines\omnivoice\pyproject.toml', 'engines\omnivoice\uv.lock', 'engines\omnivoice\omnivoice_server.py'
+    'engines\omnivoice\pyproject.toml', 'engines\omnivoice\uv.lock', 'engines\omnivoice\omnivoice_server.py',
+    'engines\flashhead\pyproject.toml', 'engines\flashhead\uv.lock', 'engines\flashhead\flashhead_server.py'
 )
 $globs = @('vidcomp\*.py', 'vidcomp\tts\*.py', 'web\*.html', 'web\*.js', 'web\*.css', 'web\*.svg')
 

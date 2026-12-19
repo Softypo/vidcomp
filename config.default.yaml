@@ -127,11 +127,21 @@ tts:
       unload_after_minutes: 30
 
 avatar:
+  # Which renderer animates the face:
+  #   ditto      sharp (up to 1024 px), keeps the whole picture, ~4 GB of GPU memory
+  #   flashhead  SoulX-FlashHead Lite: livelier mouth and blinks, 512x512 head-and-shoulders
+  #              crop, ~6 GB; optional install (Settings > Status), best on RTX 40xx/50xx
+  engine: ditto
+  idle_seconds: 8
+  # DITTO
   port: 8902
   decoder: auto          # auto (TensorRT if available) | tensorrt | pytorch
   sampling_timesteps: 50 # motion quality; lower renders slightly faster
   half_rate: auto        # auto | on | off   (on = 2x faster render, choppier lips)
-  idle_seconds: 8
+  flashhead:
+    port: 8903
+    compile: true        # ~25% faster frames; the very first start compiles for a few minutes
+    steps: 4             # 4 | 2 (faster, a little rougher)
 
 memory:
   enabled: true

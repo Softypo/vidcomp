@@ -11,13 +11,16 @@ engines/*/.venv/
 # --- AI models (install.bat downloads them) --------------------------------
 models/
 engines/ditto/checkpoints/
+engines/flashhead/checkpoints/
 
-# --- DITTO upstream source (downloaded at a pinned commit) -----------------
+# --- upstream sources (downloaded at a pinned commit) ----------------------
 engines/ditto/src/
+engines/flashhead/src/
 
 # --- built for each GPU (TensorRT engine) ----------------------------------
 engines/ditto/trt_cache/
 engines/ditto/tmp/
+engines/flashhead/compile_cache/
 
 # --- personal data: settings, API keys, password, avatars, voices, chats ---
 # Never commit this folder: data/config.yaml holds your API keys and

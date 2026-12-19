@@ -11,6 +11,8 @@ PyTorch and NVIDIA package indexes, Hugging Face and GitHub), and each keeps its
 | Whisper large-v3-turbo (CTranslate2 conversion) | [mobiuslabsgmbh/faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) | MIT |
 | Kokoro-82M | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache-2.0 |
 | OmniVoice (optional) | [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) | Code Apache-2.0; **model weights CC BY-NC 4.0 (non-commercial use only)** |
+| SoulX-FlashHead Lite (optional) | [Soul-AILab/SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead), [Soul-AILab/SoulX-FlashHead-1_3B](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B) | Code and transformer weights Apache-2.0; its video VAE (from LTX-Video 0.9) is **Open-RAIL-M** (use restrictions apply) |
+| wav2vec2-base-960h (with FlashHead) | [facebook/wav2vec2-base-960h](https://huggingface.co/facebook/wav2vec2-base-960h) | Apache-2.0 |
 
 ## Main libraries
 
@@ -22,7 +24,8 @@ PyTorch and NVIDIA package indexes, Hugging Face and GitHub), and each keeps its
 | ONNX Runtime GPU | MIT |
 | faster-whisper, CTranslate2 | MIT |
 | kokoro, misaki | Apache-2.0 |
-| omnivoice, transformers | Apache-2.0 |
+| omnivoice, transformers, diffusers, accelerate | Apache-2.0 |
+| triton-windows (with FlashHead) | MIT |
 | MediaPipe | Apache-2.0 |
 | edge-tts | LGPL-3.0 / MIT |
 | ddgs | MIT |
