@@ -122,6 +122,9 @@ BODY_STYLES = ("off", "simple", "ai_warp", "ai")
 # a take either barely moves or the AI invents an action), so there are two steps.
 AI_LEVELS = {1: "ai_calm", 2: "ai_lively"}
 _OLD_AI = {"ai_calm": 1, "ai_lively": 2}     # styles of their own before the slider
+# the "ai" style's Motion: a description in engines/motion/prompts.safetensors
+AI_PROMPTS = {"breathe": "Breathing", "cross_arms": "Cross arms"}
+AI_CFGS = (1, 2, 3)     # prompt strength (CFG) of both AI styles
 MOTION_PY = paths.engine_python("motion")
 MOTION_CKPT = os.path.join(paths.ENGINES, "motion", "checkpoints", "ltxv-2b-0.9.8-distilled.safetensors")
 
@@ -148,6 +151,34 @@ def ai_level(m: dict) -> int:
         return max(1, min(len(AI_LEVELS), int(m.get("body_level", 1))))
     except (TypeError, ValueError):
         return 1
+
+
+def ai_prompt(m: dict) -> str:
+    p = m.get("body_prompt")
+    return p if p in AI_PROMPTS else "breathe"
+
+
+def ai_cfg(m: dict) -> int:
+    try:
+        return int(m.get("body_cfg", 1)) if int(m.get("body_cfg", 1)) in AI_CFGS else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _ai_extra(m: dict, st: str) -> str:
+    """The AI settings for a signature: nothing at the defaults, so loops made before them stay current."""
+    s = f"|{ai_prompt(m)}" if st != "ai_warp" and ai_prompt(m) != "breathe" else ""
+    return s + (f"|cfg{ai_cfg(m)}" if ai_cfg(m) != 1 else "")
+
+
+def _set_ai(m: dict, prompt: str | None, cfg) -> bool:
+    """Store the AI style's motion and prompt strength from the page; True if either changed."""
+    before = (ai_prompt(m), ai_cfg(m))
+    if prompt in AI_PROMPTS:
+        m["body_prompt"] = prompt
+    if cfg is not None and int(cfg) in AI_CFGS:
+        m["body_cfg"] = int(cfg)
+    return (ai_prompt(m), ai_cfg(m)) != before
 
 
 def _style_used(m: dict) -> str:
@@ -186,7 +217,7 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
     except OSError:
         t = 0
     st = _style_used(m)
-    extra = f"|seed{int(m.get('body_seed', 1))}" if st.startswith("ai_") else ""
+    extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
     if face_area(m):
         extra += "|area" + ",".join(map(str, face_area(m)))
     return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
@@ -397,6 +428,7 @@ def get(aid: str) -> dict | None:
     bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_level": ai_level(m),
+            "body_prompt": ai_prompt(m), "body_cfg": ai_cfg(m),
             "body_style_used": _style_used(m),
             "face_area": face_area(m),
             "created": m.get("created", 0),
@@ -444,7 +476,8 @@ def _prepare_image(src: str, dst: str):
 
 
 def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None = None,
-        style: str = "simple", level: int | None = None, body_motion: float | None = None, area=None) -> dict:
+        style: str = "simple", level: int | None = None, body_motion: float | None = None, area=None,
+        prompt: str | None = None, cfg: int | None = None) -> dict:
     """area: a face area drawn before uploading ([x, y, w, h] in the stored picture), or None."""
     aid = aid or ("a_" + uuid.uuid4().hex[:8])
     os.makedirs(_dir(aid), exist_ok=True)
@@ -453,6 +486,7 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
         m = {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
              "body_style": "simple", "body_seed": 1, _status_key(engine()): "pending"}
         _set_style(m, style, level)
+        _set_ai(m, prompt, cfg)
         if body_motion is not None:
             m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
         _save_meta(aid, m)
@@ -473,7 +507,7 @@ _UNSET = object()
 
 def update(aid: str, name: str | None = None, head_motion: float | None = None,
            body_motion: float | None = None, style: str | None = None, new_take: bool = False,
-           area=_UNSET, level: int | None = None) -> dict | None:
+           area=_UNSET, level: int | None = None, prompt: str | None = None, cfg: int | None = None) -> dict | None:
     m = _meta(aid)
     regen = False
     rearea = False
@@ -494,6 +528,8 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
     if rebody:
         m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
     if _set_style(m, style, level):
+        rebody = True
+    if _set_ai(m, prompt, cfg) and body_style(m).startswith("ai"):
         rebody = True
     if new_take:   # the AI styles: another random seed, another take
         m["body_seed"] = int(m.get("body_seed", 1)) + 1
@@ -663,7 +699,7 @@ def _ai_sig(aid: str, m: dict, style: str) -> str:
     sig = f"v{AI_RAW_VERSION}|{style}|seed{int(m.get('body_seed', 1))}|img{int(os.path.getmtime(image_path(aid)))}"
     if style == "ai_warp":
         sig += f"|{float(m.get('body_motion', 1.0))}|area{face_area(m)}"
-    return sig
+    return sig + _ai_extra(m, style)
 
 
 def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exact: bool = False):
@@ -684,7 +720,8 @@ def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exa
     Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
     job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
            "style": style, "strength": float(m.get("body_motion", 1.0)) or 1.0, "seed": int(m.get("body_seed", 1)),
-           "out": body_path(aid, eng), "raw": ai_raw_path(aid), "reuse": reuse}
+           "out": body_path(aid, eng), "raw": ai_raw_path(aid), "reuse": reuse,
+           "prompt": None if style == "ai_warp" else ai_prompt(m), "cfg": ai_cfg(m)}
     with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
         json.dump(job, f)
     log.info(f"avatar {aid}: AI body movement ({style}): " + ("reusing its AI frames for this renderer" if reuse

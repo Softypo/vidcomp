@@ -18,6 +18,12 @@ JOB.json:
             (vidcomp shows these two as one style, "AI", with a Movement slider)
   strength  warp strength for ai_warp (1 = as the simple warp, x2 inside)
   seed      the random seed (another seed: another take)
+  prompt    optional: another motion description from prompts.safetensors
+            (for ai_calm / ai_lively; "cross_arms": the arms cross and uncross)
+  cfg       prompt strength (classifier-free guidance), 1 to 3: above 1 the
+            model follows the description more closely and is steered away
+            from the "negative" one (camera moves, new objects, the head
+            moves...); each step then runs the model twice
   out       the MP4 to write (24 fps, the picture's size)
   raw       optional: an MKV that keeps the AI's own frames (lossless), before the head
             area is pinned (that last step depends on the renderer)
@@ -86,13 +92,20 @@ def load_pipe(need_gb: float):
     return pipe
 
 
-def generate(pipe, im, style, warp=None, seed=0):
+def generate(pipe, im, style, warp=None, seed=0, prompt=None, cfg=1.0):
     import numpy as np
     import torch
     from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition
     from safetensors.torch import load_file
-    frames, prompt = STYLES[style]
+    frames, default = STYLES[style]
+    prompt = prompt or default
     p = load_file(PROMPTS)
+    if f"{prompt}.embeds" not in p:
+        raise SystemExit(f"unknown motion description {prompt!r} (prompts.safetensors has {sorted(k[:-7] for k in p if k.endswith('.embeds'))})")
+    guide = {}
+    if cfg > 1:      # guidance: the description against the negative one
+        guide = {"negative_prompt_embeds": p["negative.embeds"].to("cuda"),
+                 "negative_prompt_attention_mask": p["negative.mask"].to("cuda")}
     if style == "ai_warp":
         conds = [LTXVideoCondition(video=warp, frame_index=0, strength=0.5)]
     else:
@@ -101,10 +114,10 @@ def generate(pipe, im, style, warp=None, seed=0):
     t0 = time.time()
     v = pipe(conditions=conds, prompt_embeds=p[f"{prompt}.embeds"].to("cuda"),
              prompt_attention_mask=p[f"{prompt}.mask"].to("cuda"),
-             width=im.width, height=im.height, num_frames=frames, timesteps=TIMESTEPS, guidance_scale=1.0,
+             width=im.width, height=im.height, num_frames=frames, timesteps=TIMESTEPS, guidance_scale=float(cfg), **guide,
              decode_timestep=0.05, decode_noise_scale=0.025, image_cond_noise_scale=0.0,
              generator=torch.Generator("cuda").manual_seed(int(seed)), output_type="np").frames[0]
-    log(f"generated {frames} frames at {im.width}x{im.height} in {time.time() - t0:.0f} s")
+    log(f"generated {frames} frames at {im.width}x{im.height} ({prompt}, cfg {cfg:g}) in {time.time() - t0:.0f} s")
     return (np.clip(v, 0, 1) * 255).astype(np.uint8)[:-1]           # the last frame repeats the first
 
 
@@ -160,8 +173,9 @@ def run(job):
             warp = [Image.fromarray(f) for f in body.warp_frames(im, changed, face_g,
                                                                   2.0 * float(job.get("strength", 1.0)),
                                                                   frames_n - 1, body.motion_one_breath)] + [im]
-        pipe = load_pipe(13 if frames_n > 121 else 10)
-        v = generate(pipe, im, style, warp, job.get("seed", 0))
+        cfg = max(1.0, min(3.0, float(job.get("cfg") or 1.0)))
+        pipe = load_pipe((13 if frames_n > 121 else 10) + (3 if cfg > 1 else 0))   # guidance: twice the batch
+        v = generate(pipe, im, style, warp, job.get("seed", 0), job.get("prompt"), cfg)
         del pipe
         if raw:
             enc = body.Encoder(raw, w, h, fps=24, lossless=True)

@@ -194,12 +194,22 @@ function range(obj, key, min, max, step, fmt = (v) => v, def = min, empty = null
 const AI_LEVELS = { 1: "Calm", 2: "Lively" };
 const AI_LEVEL_HELP = "Calm: a 5-second loop, gentle breathing; on some pictures almost still. Lively: 10 seconds, more " +
   "movement, but the AI may invent an action (a hand picks something up); then try New take. Changing it makes the AI movement again.";
+const AI_PROMPTS = [["breathe", "Breathing"], ["cross_arms", "Cross arms"]];
+const AI_PROMPT_HELP = "What the AI is asked to do. Cross arms: the arms cross over the chest and uncross again, the head " +
+  "stays still; it needs the arms in the picture and outside the face area, and works best with Lively (more time).";
+const AI_CFG = { 1: "1 (free)", 2: "2", 3: "3 (strict)" };
+const AI_CFG_HELP = "How closely the AI follows the motion description, and avoids camera moves, new objects and head " +
+  "movement. 1 gives it the most freedom; 2 and 3 run the model twice per step, so they take longer. It lowers the odds " +
+  "of unwanted actions but does not rule them out.";
 function bodyFields(obj, styles, wrap, styleHelp, note) {
   const extra = h("div");
-  const drawExtra = () => extra.replaceChildren(
-    obj.body_style === "ai" ? wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP)
-      : obj.body_style === "simple" || obj.body_style === "ai_warp"
-        ? wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null) : "");
+  const cfg = () => wrap("Prompt strength (CFG)", range(obj, "body_cfg", 1, 3, 1, (v) => AI_CFG[v], 1), AI_CFG_HELP);
+  const drawExtra = () => extra.replaceChildren(...(
+    obj.body_style === "ai" ? [wrap("Motion", select(obj, "body_prompt", AI_PROMPTS), AI_PROMPT_HELP),
+                               wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP), cfg()]
+      : obj.body_style === "ai_warp" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null), cfg()]
+      : obj.body_style === "simple" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null)]
+      : []));
   drawExtra();
   return [wrap("Body movement", select(obj, "body_style", styles, drawExtra), styleHelp, note), extra];
 }
@@ -439,7 +449,7 @@ const TABS = {
     const styleHelp = "Simple: gentle breathing, made in seconds. AI over simple: the same breathing redrawn by AI, good for drawings too. " +
       "AI: natural movement made by AI from the picture, best for photos; choose how much with Movement. " +
       (motionOk ? "AI styles take one to a few minutes per avatar." : "AI styles need the optional install on the Status page; until then they use Simple.");
-    const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, face_area: null };
+    const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, body_prompt: "breathe", body_cfg: 1, face_area: null };
     let preview = null;      // the chosen picture's face and automatic area, for the face area editor
     const areaBtn = h("button", { type: "button", title: "Optional: choose the part of the picture the talking face covers, before uploading" });
     const areaLabel = () => { areaBtn.textContent = up.face_area ? "Face area *" : "Face area (optional)"; };
@@ -471,6 +481,7 @@ const TABS = {
           if (!file.files[0]) throw new Error("choose an image");
           const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion); fd.append("body_style", up.body_style);
           fd.append("body_level", up.body_level); fd.append("body_motion", up.body_motion);
+          fd.append("body_prompt", up.body_prompt); fd.append("body_cfg", up.body_cfg);
           if (up.face_area) fd.append("face_area", JSON.stringify(up.face_area));
           await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
         }) }, "Upload"))),
@@ -514,7 +525,8 @@ const TABS = {
     const draw = async () => {
       const items = await api("/api/avatars");
       list.replaceChildren(...items.map((a) => {
-        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1 };
+        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1,
+          body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1 };
         const isAi = m.body_style.startsWith("ai");
         const cardField = (label, control, help, note) => h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, label), control,
           help ? h("div", { class: "help" }, help) : null, note || null);

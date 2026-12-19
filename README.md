@@ -208,6 +208,18 @@ takes over. For an amount you can set precisely, use *AI over simple* and its st
 the movement and the AI only redraws it. Moving the slider makes the AI movement again. Avatars made with the
 earlier *AI calm* and *AI lively* styles show as *AI* at *Calm* and *Lively*, and keep their loops.
 
+*AI* also has a **Motion** choice: *Breathing* (the default) or *Cross arms*, where the arms should cross over the
+chest and uncross while the head stays still. *Cross arms* is experimental: in tests the AI often did something
+else with the hands (brought them to the face, raised the arms over the head), and arm movement in front of the
+face area is cut off, because the talking face is pinned there. It needs the arms in the picture, below the face
+area, and *Lively*; try **New take** and a higher prompt strength.
+
+Both AI styles have a **Prompt strength (CFG)** slider: 1 (the default), 2 or 3. Above 1 the AI follows the motion
+description more closely and is steered away from camera moves, new objects and head movement. It lowers the odds
+of an unwanted action but does not rule it out; in tests, CFG 2 cut a Lively take's movement by about a quarter,
+and the AI still invented an action. It runs the model twice per step: on an RTX 3060 a Lively loop took 5 to 10
+minutes at CFG 2 instead of 2 to 3. Changing it makes the AI movement again.
+
 *Simple* and *AI over simple* have a strength slider. The AI styles have a **New take** button: the model makes a
 different version each time, so if you do not like one, try another. The AI styles are an optional install (about
 6 GB, Settings > Status or `install.bat -BodyAI`); until it is installed they use *Simple*. They use [LTX-Video
