@@ -194,6 +194,7 @@ function range(obj, key, min, max, step, fmt = (v) => v, def = min, empty = null
 const AI_LEVELS = { 1: "Calm", 2: "Lively" };
 const AI_LEVEL_HELP = "Calm: a 5-second loop, gentle breathing; on some pictures almost still. Lively: 10 seconds, more " +
   "movement, but the AI may invent an action (a hand picks something up); then try New take. Changing it makes the AI movement again.";
+const STRENGTH_HELP = "How far the body moves: 0.2 = barely, 1 = natural, 2 = a lot.";
 const AI_PROMPTS = [["breathe", "Breathing"], ["cross_arms", "Cross arms"]];
 const AI_PROMPT_HELP = "What the AI is asked to do. Cross arms: the arms cross over the chest and uncross again, the head " +
   "stays still; it needs the arms in the picture and outside the face area, and works best with Lively (more time).";
@@ -207,8 +208,8 @@ function bodyFields(obj, styles, wrap, styleHelp, note) {
   const drawExtra = () => extra.replaceChildren(...(
     obj.body_style === "ai" ? [wrap("Motion", select(obj, "body_prompt", AI_PROMPTS), AI_PROMPT_HELP),
                                wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP), cfg()]
-      : obj.body_style === "ai_warp" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null), cfg()]
-      : obj.body_style === "simple" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null)]
+      : obj.body_style === "ai_warp" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), STRENGTH_HELP), cfg()]
+      : obj.body_style === "simple" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), STRENGTH_HELP)]
       : []));
   drawExtra();
   return [wrap("Body movement", select(obj, "body_style", styles, drawExtra), styleHelp, note), extra];
@@ -528,8 +529,9 @@ const TABS = {
         const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1,
           body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1 };
         const isAi = m.body_style.startsWith("ai");
-        const cardField = (label, control, help, note) => h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, label), control,
-          help ? h("div", { class: "help" }, help) : null, note || null);
+        // on the cards the explanations are tooltips (hover the field or its "i"), so the cards stay compact
+        const cardField = (label, control, help, note) => h("div", { class: "field", style: "margin-top:8px", title: help || null },
+          h("label", {}, label, help ? h("span", { class: "tip", "aria-label": help }, "i") : null), control, note || null);
         const bodyBusy = a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering");
         const [pill, pillText] = a.idle_status === "error" ? ["bad", "idle failed"]
           : a.idle_status !== "ready" ? ["warn", "rendering idle..."]
@@ -540,8 +542,9 @@ const TABS = {
           h("div", { class: "row", style: "margin-top:10px" }, h("strong", { class: "grow" }, a.name),
             h("span", { class: "pill " + pill }, pillText)),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
-          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)")), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
-          ...bodyFields(m, STYLES, cardField, null,
+          cardField("Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)"), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)),
+            "How much the head moves while idle: 0 = still, 1 = natural, 2 = lively. Only used by DITTO."),
+          ...bodyFields(m, STYLES, cardField, styleHelp,
             av.engine === "flashhead" && av.flashhead?.full_frame === false ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
