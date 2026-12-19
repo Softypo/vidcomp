@@ -119,12 +119,29 @@ def find_face(img: Image.Image):
     return None
 
 
-def face_box(img: Image.Image, face=None) -> tuple[int, int, int]:
-    """(left, top, side) of the square to animate: about three face widths,
-    the face a little above the middle, kept inside the picture."""
+def _clip_area(img: Image.Image, area):
+    """The avatar's face area (a rectangle the user drew: x, y, w, h), inside the picture, or None."""
+    if not area:
+        return None
+    w, h = img.size
+    x0, y0 = max(0, int(area[0])), max(0, int(area[1]))
+    x1, y1 = min(w, int(area[0] + area[2])), min(h, int(area[1] + area[3]))
+    return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 16 and y1 - y0 >= 16 else None
+
+
+def face_box(img: Image.Image, face=None, area=None) -> tuple[int, int, int]:
+    """(left, top, side) of the square to animate. With a face area (the
+    rectangle the user drew): the smallest square around it. Otherwise about
+    three face widths, the face a little above the middle. Kept inside the
+    picture."""
     w, h = img.size
     short = min(w, h)
-    if face:
+    area = _clip_area(img, area)
+    if area:
+        ax, ay, aw, ah = area
+        side = min(short, max(aw, ah))
+        left, top = ax + aw / 2 - side / 2, ay + ah / 2 - side / 2
+    elif face:
         fx, fy, fw, fh = face
         side = int(min(short, max(fw * 3.0, short * 0.45)))
         cx, cy = fx + fw / 2, fy + fh / 2
@@ -188,7 +205,9 @@ class Upscaler(torch.nn.Module):
 class Placement:
     """Puts the generated square back into the avatar picture."""
 
-    def __init__(self, img: Image.Image, box, size: int, full_frame: bool, upscaler: Upscaler | None = None):
+    def __init__(self, img: Image.Image, box, size: int, full_frame: bool, upscaler: Upscaler | None = None,
+                 show=None):
+        """show: the part of the square to put back (the face area rectangle), default all of it."""
         self.left, self.top, self.side = box
         self.size = size
         self.full = bool(full_frame)
@@ -197,9 +216,14 @@ class Placement:
         if self.full:
             self.w, self.h = img.size
             self.base = torch.from_numpy(np.asarray(img).copy()).cuda()          # H W 3 uint8
-            fade = max(6, round(self.side * 0.07))
-            ry = _ramp(self.side, fade, self.top > 0, self.top + self.side < self.h)
-            rx = _ramp(self.side, fade, self.left > 0, self.left + self.side < self.w)
+            sx, sy, sw, sh = show or (self.left, self.top, self.side, self.side)
+            x0, y0 = max(sx, self.left) - self.left, max(sy, self.top) - self.top     # inside the square
+            x1 = min(sx + sw, self.left + self.side) - self.left
+            y1 = min(sy + sh, self.top + self.side) - self.top
+            fade = max(6, round(min(x1 - x0, y1 - y0) * 0.07))
+            ry, rx = torch.zeros(self.side), torch.zeros(self.side)
+            ry[y0:y1] = _ramp(y1 - y0, fade, self.top + y0 > 0, self.top + y1 < self.h)
+            rx[x0:x1] = _ramp(x1 - x0, fade, self.left + x0 > 0, self.left + x1 < self.w)
             self.alpha = (ry[:, None] * rx[None, :])[None, :, :, None].cuda().half()  # 1 S S 1
         else:
             self.side = self.w = self.h = size * 2 if upscaler else size
@@ -293,18 +317,19 @@ class FlashHead:
         log(f"model loaded in {time.time() - t0:.1f}s")
 
     # -- avatar image -------------------------------------------------------
-    def _use_image(self, image_path, face=None):
+    def _use_image(self, image_path, face=None, area=None):
         """face: [x, y, w, h] from the app (it has a better detector, which
         also finds anime faces); without it, OpenCV looks for the face."""
-        key = (os.path.abspath(image_path), os.path.getmtime(image_path), tuple(face or ()))
+        key = (os.path.abspath(image_path), os.path.getmtime(image_path), tuple(face or ()), tuple(area or ()))
         if key == self.image_key:
             return
         img = ImageOps.exif_transpose(Image.open(image_path)).convert("RGB")
-        box = face_box(img, face or find_face(img))
+        box = face_box(img, face or find_face(img), area)
+        show = _clip_area(img, area)
         left, top, side = box
         crop = img.crop((left, top, left + side, top + side)).resize((self.size, self.size), Image.LANCZOS)
         fhp.get_cond_image_dict = lambda *_a, **_k: {"avatar": crop}
-        self.place = Placement(img, box, self.size, self.full_frame, self.upscaler)
+        self.place = Placement(img, box, self.size, self.full_frame, self.upscaler, show)
         self.pipe.prepare_params(
             cond_image_path_or_dir=image_path, target_size=(self.size, self.size), frame_num=self.frame_num,
             motion_frames_num=self.motion, sampling_steps=self.steps, seed=42,
@@ -361,14 +386,14 @@ class FlashHead:
                 writer.write(frames)
         return t_gen
 
-    def render(self, audio_path, image_path, out_path, mux_audio=True, continue_motion=False, face=None):
+    def render(self, audio_path, image_path, out_path, mux_audio=True, continue_motion=False, face=None, area=None):
         audio, _ = librosa.load(audio_path, sr=SR)
         audio = audio.astype(np.float32)
         n = max(1, int(np.ceil(len(audio) / SR * FPS)))
         with self.lock:
             t0 = time.time()
             same_avatar = self.image_key is not None and self.image_key[0] == os.path.abspath(image_path)
-            self._use_image(image_path, face)
+            self._use_image(image_path, face, area)
             w = Writer(out_path, self.place.w, self.place.h, audio_path if mux_audio else None)
             try:
                 t_gen = self._generate(audio, w, n, continue_motion=continue_motion and same_avatar)
@@ -380,13 +405,13 @@ class FlashHead:
                 self.fps = fps if self.fps == 0 else 0.7 * self.fps + 0.3 * fps
             return {"ok": True, "frames": w.frames, "seconds": round(dt, 2), "fps": round(fps, 1)}
 
-    def idle(self, image_path, out_path, seconds=8.0, face=None):
+    def idle(self, image_path, out_path, seconds=8.0, face=None, area=None):
         """A calm, closed-mouth loop: half the length is generated from
         silence, then played back reversed, so the loop has no seam."""
         half = max(1, int(seconds * FPS / 2))
         with self.lock:
             t0 = time.time()
-            self._use_image(image_path, face)
+            self._use_image(image_path, face, area)
             keep = []
             self._generate(np.zeros(half * SR // FPS, dtype=np.float32), None, half, keep=keep)
             fwd = np.concatenate(keep)[:half]
@@ -398,12 +423,12 @@ class FlashHead:
                 w.close()
             return {"ok": True, "frames": w.frames, "seconds": round(time.time() - t0, 2)}
 
-    def prepare(self, image_path):
+    def prepare(self, image_path, face=None, area=None):
         """Load the avatar and run a short clip, so a first start compiles
         everything before the first real reply."""
         out = os.path.join(tempfile.gettempdir(), "vidcomp_flashhead_prepare.mp4")
         with self.lock:
-            self._use_image(image_path)
+            self._use_image(image_path, face, area)
             w = Writer(out, self.place.w, self.place.h)
             try:
                 self._generate(np.zeros(SR * 2, dtype=np.float32), w, 2 * self.step)
@@ -424,6 +449,7 @@ class RenderReq(BaseModel):
     mux_audio: bool = True
     continue_motion: bool = False
     face: list[int] | None = None
+    area: list[int] | None = None     # the face area rectangle the user drew
 
 
 class IdleReq(BaseModel):
@@ -431,11 +457,13 @@ class IdleReq(BaseModel):
     out_path: str
     seconds: float = 8.0
     face: list[int] | None = None
+    area: list[int] | None = None     # the face area rectangle the user drew
 
 
 class PrepareReq(BaseModel):
     image_path: str
     face: list[int] | None = None
+    area: list[int] | None = None     # the face area rectangle the user drew
 
 
 class PrefetchReq(BaseModel):
@@ -464,7 +492,7 @@ def render(req: RenderReq):
         if not os.path.isfile(p):
             raise HTTPException(400, f"file not found: {p}")
     try:
-        return fh.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.continue_motion, req.face)
+        return fh.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.continue_motion, req.face, req.area)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
@@ -481,7 +509,7 @@ def idle(req: IdleReq):
     if not os.path.isfile(req.image_path):
         raise HTTPException(400, f"file not found: {req.image_path}")
     try:
-        return fh.idle(req.image_path, req.out_path, req.seconds, req.face)
+        return fh.idle(req.image_path, req.out_path, req.seconds, req.face, req.area)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
@@ -495,17 +523,17 @@ def face(req: PrepareReq):
         raise HTTPException(400, f"file not found: {req.image_path}")
     img = ImageOps.exif_transpose(Image.open(req.image_path)).convert("RGB")
     f = req.face or find_face(img)
-    left, top, side = face_box(img, f)
+    left, top, side = face_box(img, f, req.area)
     full = STATE["full_frame"]
-    return {"face": list(f) if f else None, "full_frame": full,
-            "region": [left, top, side, side] if full else None}
+    return {"face": list(f) if f else None, "full_frame": full, "square": [left, top, side, side],
+            "region": (list(_clip_area(img, req.area) or ()) or [left, top, side, side]) if full else None}
 
 
 @app.post("/prepare")
 def prepare(req: PrepareReq):
     fh = _need()
     try:
-        fh.prepare(req.image_path)
+        fh.prepare(req.image_path, req.face, req.area)
         return {"ok": True}
     except Exception as e:
         raise HTTPException(500, f"{type(e).__name__}: {e}")

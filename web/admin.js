@@ -24,6 +24,105 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
+// The face area editor: a box on the picture, moved and resized with the mouse (or a finger).
+// Inside it the face renderer's video plays; the body loop moves the rest.
+async function editFaceArea(a, onSaved) {
+  const info = await api(`/api/avatars/${a.id}/area`);
+  const [W, H] = info.size;
+  const fh = info.engine === "flashhead";
+  let r = (info.area || info.auto || [W * 0.25, 0, W * 0.5, H * 0.5]).map(Number);
+  let custom = !!info.area;
+  const pct = (v, of) => (100 * v / of) + "%";
+  const place = (el, [x, y, w, hh]) => Object.assign(el.style, { left: pct(x, W), top: pct(y, H), width: pct(w, W), height: pct(hh, H) });
+  const square = ([x, y, w, hh]) => {   // FlashHead's square around the box (as the server makes it)
+    const side = Math.min(W, H, Math.max(w, hh));
+    return [Math.max(0, Math.min(W - side, x + w / 2 - side / 2)), Math.max(0, Math.min(H - side, y + hh / 2 - side / 2)), side, side];
+  };
+  const faceOk = () => {
+    if (!info.face) return true;
+    const [fx, fy, fw, fhh] = info.face, [x, y, w, hh] = r;
+    const ix = Math.max(0, Math.min(x + w, fx + fw) - Math.max(x, fx)), iy = Math.max(0, Math.min(y + hh, fy + fhh) - Math.max(y, fy));
+    return ix * iy >= 0.7 * fw * fhh;
+  };
+  const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((k) => h("span", { class: "area-h " + k, "data-h": k }));
+  const box = h("div", { class: "area-box" }, ...handles);
+  const sq = h("div", { class: "area-square" });
+  const fc = h("div", { class: "area-face" });
+  const img = h("img", { src: info.image_url, draggable: "false", alt: "" });
+  const stage = h("div", { class: "area-stage" }, img, fc, sq, box);
+  const note = h("p", { class: "small", style: "min-height:1.4em;margin:8px 0 0" });
+  const save = h("button", { class: "primary" }, "Save");
+  const close = () => { back.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const draw = () => {
+    place(box, r);
+    if (info.face) place(fc, info.face); else fc.style.display = "none";
+    if (fh) place(sq, square(r)); else sq.style.display = "none";
+    const ok = faceOk();
+    save.disabled = !ok;
+    const [, , w, hh] = r;
+    note.replaceChildren(ok
+      ? h("span", { class: "muted" }, (custom ? "Your area" : "Automatic area") + `: ${Math.round(w)} x ${Math.round(hh)} px` +
+          (fh ? `; FlashHead animates the dashed ${Math.round(square(r)[2])} px square (made at 512 px)` : ""))
+      : h("span", { style: "color:var(--bad)" }, "The box must contain the face (dotted)."));
+  };
+  // dragging: a handle resizes, the box moves, anywhere else draws a new box
+  let drag = null;
+  const at = (e) => { const b = stage.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * W, (e.clientY - b.top) / b.height * H]; };
+  stage.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const [px, py] = at(e);
+    const k = e.target.dataset && e.target.dataset.h;
+    drag = { k: k || (e.target === box ? "move" : "new"), px, py, r0: r.slice() };
+    if (drag.k === "new") drag = { k: "se", px, py, r0: [px, py, 0, 0] };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const [px, py] = at(e), dx = px - drag.px, dy = py - drag.py;
+    let [x0, y0, w, hh] = drag.r0, x1 = x0 + w, y1 = y0 + hh;
+    if (drag.k === "move") {
+      const nx = Math.max(0, Math.min(W - w, x0 + dx)), ny = Math.max(0, Math.min(H - hh, y0 + dy));
+      r = [nx, ny, w, hh];
+    } else {
+      if (drag.k.includes("w")) x0 += dx;
+      if (drag.k.includes("e")) x1 += dx;
+      if (drag.k.includes("n")) y0 += dy;
+      if (drag.k.includes("s")) y1 += dy;
+      x0 = Math.max(0, Math.min(x0, W)); x1 = Math.max(0, Math.min(x1, W)); y0 = Math.max(0, Math.min(y0, H)); y1 = Math.max(0, Math.min(y1, H));
+      r = [Math.min(x0, x1), Math.min(y0, y1), Math.max(32, Math.abs(x1 - x0)), Math.max(32, Math.abs(y1 - y0))];
+      r[0] = Math.min(r[0], W - r[2]); r[1] = Math.min(r[1], H - r[3]);
+    }
+    custom = true;
+    draw();
+  });
+  const end = () => { drag = null; };
+  stage.addEventListener("pointerup", end);
+  stage.addEventListener("pointercancel", end);
+  save.addEventListener("click", () => busy(save, async () => {
+    await api(`/api/avatars/${a.id}`, { method: "PUT", json: { face_area: custom ? r.map(Math.round) : null } });
+    close();
+    toast(fh ? "Saved. The idle loop and body loop render again." : "Saved. The body loop renders again.");
+    onSaved && onSaved();
+  }));
+  const back = h("div", { class: "modal-back", onclick: (e) => { if (e.target === back) close(); } },
+    h("div", { class: "card modal" },
+      h("h3", {}, `Face area: ${a.name}`),
+      h("p", { class: "muted small" }, fh
+        ? "Inside the box: FlashHead's talking face. Outside: the body loop. FlashHead animates the square around the box at 512 x 512 " +
+          "and shows only the box; a smaller square gives a larger, sharper face, and the head moves a little more."
+        : "Inside the box: DITTO's talking face. Outside: the body loop. Keep the head inside with a little room for its movement; " +
+          "the smaller the box, the more of the picture the body loop moves."),
+      h("p", { class: "muted small" }, "Drag the box to move it, its handles to resize it, or draw a new one anywhere on the picture."),
+      stage, note,
+      h("div", { class: "actions" }, save,
+        h("button", { onclick: () => { r = (info.auto || r).map(Number); custom = false; draw(); } }, "Automatic"),
+        h("button", { onclick: close }, "Cancel"))));
+  document.body.appendChild(back);
+  document.addEventListener("keydown", onKey);
+  draw();
+}
+
 function toast(msg, bad) {
   const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg);
   document.body.appendChild(t);
@@ -391,6 +490,9 @@ const TABS = {
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
+            h("button", { title: "Choose the part of the picture the talking face covers",
+              onclick: (e) => busy(e.target, () => editFaceArea(a, () => { clearInterval(timer); draw(); timer = setInterval(async () => { if (!(await draw())) clearInterval(timer); }, 4000); })) },
+              a.face_area ? "Face area *" : "Face area"),
             isAi && motionOk ? h("button", { title: "Make the AI body movement again with another random take",
               onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: { ...m, new_take: true } }); toast("Making a new take..."); draw(); }) }, "New take") : null,
             h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${a.name}?`)) { await api(`/api/avatars/${a.id}`, { method: "DELETE" }); draw(); } } }, "Delete")));

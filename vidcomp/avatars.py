@@ -147,6 +147,8 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
         t = 0
     st = _style_used(m)
     extra = f"|seed{int(m.get('body_seed', 1))}" if st.startswith("ai_") else ""
+    if face_area(m):
+        extra += "|area" + ",".join(map(str, face_area(m)))
     return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
 
 
@@ -156,6 +158,80 @@ def _body_fresh(aid: str, eng: str, m: dict) -> bool:
 
 
 FACE_VERSION = 1    # bump to look for faces again after a detector change
+
+
+def face_area(m: dict) -> list[int] | None:
+    """The face area the user drew (x, y, w, h in picture pixels): what the
+    renderer animates and shows; the body loop moves the rest. None = automatic."""
+    a = m.get("face_area")
+    return [int(v) for v in a] if isinstance(a, list) and len(a) == 4 else None
+
+
+def _fh_square(W: int, H: int, face, area=None) -> list[int]:
+    """FlashHead's square (mirrors face_box in engines/flashhead/flashhead_server.py)."""
+    short = min(W, H)
+    if area:
+        ax, ay, aw, ah = area
+        side = min(short, max(aw, ah))
+        left, top = ax + aw / 2 - side / 2, ay + ah / 2 - side / 2
+    elif face:
+        fx, fy, fw, fh = face
+        side = int(min(short, max(fw * 3.0, short * 0.45)))
+        left, top = fx + fw / 2 - side / 2, fy + fh / 2 - side * 0.45
+    else:
+        side = short
+        left, top = (W - side) / 2, (H - side) * 0.25
+    return [int(max(0, min(W - side, left))), int(max(0, min(H - side, top))), int(side), int(side)]
+
+
+def area_info(aid: str) -> dict:
+    """For the face area editor: the picture size, the face, the area in use
+    (drawn or automatic) and what the current renderer does with it."""
+    from PIL import Image
+    m = _meta(aid)
+    eng = engine()
+    img = Image.open(image_path(aid)).convert("RGB")
+    W, H = img.size
+    f = face(aid)
+    auto = None
+    if eng == "flashhead":
+        auto = _fh_square(W, H, f)
+    else:   # DITTO: what its idle loop moves, plus the head around the face (as the body loop uses it)
+        try:
+            ch = body.analyse(img, idle_path(aid, eng) if os.path.isfile(idle_path(aid, eng)) else None, f)
+            ys, xs = ch.nonzero()
+            s = W / ch.shape[1]
+            mg = max(2, round(0.03 * body.LOW))
+            x0, y0 = max(0, (xs.min() - mg) * s), max(0, (ys.min() - mg) * s)
+            x1, y1 = min(W, (xs.max() + 1 + mg) * s), min(H, (ys.max() + 1 + mg) * s)
+            auto = [round(x0), round(y0), round(x1 - x0), round(y1 - y0)]
+        except Exception:
+            auto = None
+        if auto is None and f:
+            x, y, fw, fh = f
+            auto = [round(x - 0.45 * fw), round(y - 0.55 * fh), round(1.9 * fw), round(1.85 * fh)]
+    return {"size": [W, H], "face": f, "area": face_area(m), "auto": auto, "engine": eng,
+            "image_url": f"/data/avatars/{aid}/image.png?v={int(os.path.getmtime(image_path(aid)))}"}
+
+
+def check_area(aid: str, area) -> list[int] | None:
+    """A drawn face area, validated: inside the picture, and around the face."""
+    if area is None:
+        return None
+    from PIL import Image
+    W, H = Image.open(image_path(aid)).size
+    x, y, w, h = [float(v) for v in area]
+    x0, y0, x1, y1 = max(0.0, x), max(0.0, y), min(float(W), x + w), min(float(H), y + h)
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        raise ValueError("the face area is too small")
+    f = face(aid)
+    if f:
+        fx, fy, fw, fh = f
+        ix = max(0.0, min(x1, fx + fw) - max(x0, fx))
+        iy = max(0.0, min(y1, fy + fh) - max(y0, fy))
+        if ix * iy < 0.7 * fw * fh:
+            raise ValueError("the face area must contain the face")
+    return [round(x0), round(y0), round(x1 - x0), round(y1 - y0)]
 
 
 _face_lock = threading.Lock()
@@ -194,8 +270,9 @@ def _idle_sig(eng: str) -> str:
 def _idle_fresh(aid: str, eng: str, m: dict) -> bool:
     if not (os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)):
         return False
-    # FlashHead animates a square around the face: a loop made for another face position is out of date
-    return eng != "flashhead" or m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face")
+    # FlashHead animates a square around the face: a loop made for another face position or area is out of date
+    return eng != "flashhead" or ((m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face"))
+                                  and m.get(f"idle_area_{eng}") == face_area(m))
 
 
 _meta_lock = threading.Lock()   # the worker and web requests read and write meta.json at the same time
@@ -249,6 +326,7 @@ def get(aid: str) -> dict | None:
     bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_style_used": _style_used(m),
+            "face_area": face_area(m),
             "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
@@ -309,10 +387,23 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
     return get(aid)
 
 
+_UNSET = object()
+
+
 def update(aid: str, name: str | None = None, head_motion: float | None = None,
-           body_motion: float | None = None, style: str | None = None, new_take: bool = False) -> dict | None:
+           body_motion: float | None = None, style: str | None = None, new_take: bool = False,
+           area=_UNSET) -> dict | None:
     m = _meta(aid)
     regen = False
+    rearea = False
+    if area is not _UNSET:   # a drawn face area, or None for automatic
+        area = check_area(aid, area)
+        if area != face_area(m):
+            if area:
+                m["face_area"] = area
+            else:
+                m.pop("face_area", None)
+            rearea = True
     if name is not None:
         m["name"] = name
     if head_motion is not None and float(head_motion) != float(m.get("head_motion", 1.0)):
@@ -328,6 +419,11 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
         m["body_seed"] = int(m.get("body_seed", 1)) + 1
         rebody = True
     _save_meta(aid, m)
+    if rearea:   # FlashHead animates a new square: a new idle loop (then the body loop); DITTO: the body loop
+        if engine() == "flashhead":
+            queue_idle(aid)
+        else:
+            rebody = True
     if rebody and not (regen and engine() == "ditto"):
         queue_body(aid)
     if regen:   # head movement only affects DITTO's idle loop
@@ -368,6 +464,11 @@ def queue_idle(aid: str):
 
 def queue_body(aid: str):
     """Make the avatar's body loop (again); the idle loop only if it is missing."""
+    eng = engine()
+    m = _meta(aid)
+    if _body_wanted(eng, m) and not _body_fresh(aid, eng, m):
+        m[f"body_status_{eng}"] = "pending"     # shows on the avatar card at once
+        _save_meta(aid, m)
     _enqueue(aid, False)
 
 
@@ -411,7 +512,7 @@ def _make_idle(aid: str, eng: str) -> bool:
         r = httpx.post(p.url + "/idle", timeout=1800, json={
             "image_path": image_path(aid), "out_path": tmp,
             "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0)),
-            "face": face(aid)})
+            "face": face(aid), "area": face_area(m)})
         if r.status_code != 200:
             raise RuntimeError(r.text[:300])
         os.replace(tmp, idle_path(aid, eng))
@@ -419,6 +520,7 @@ def _make_idle(aid: str, eng: str) -> bool:
         m[key] = "ready"
         m[f"idle_sig_{eng}"] = _idle_sig(eng)
         m[f"idle_face_{eng}"] = m.get("face")
+        m[f"idle_area_{eng}"] = face_area(m)
         _save_meta(aid, m)
         log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
         return True
@@ -442,7 +544,8 @@ def _make_body(aid: str, eng: str):
         info = {}
         try:   # the area the renderer changes (FlashHead's square), and its own face search if we found none
             p.ensure(wait=True)
-            r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid), "face": mine})
+            r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid), "face": mine,
+                                                               "area": face_area(m)})
             if r.status_code == 200:
                 info = r.json()
         except Exception as e:
@@ -450,12 +553,14 @@ def _make_body(aid: str, eng: str):
         t0 = time.time()
         sig = _body_sig(aid, eng, m)
         st = _style_used(m)
+        drawn = face_area(m)
+        region = drawn or info.get("region")
         if st == "simple":
             body.build(image_path(aid), idle_path(aid, eng), body_path(aid, eng), mask_path(aid, eng),
-                       float(m.get("body_motion", 1.0)), face=mine or info.get("face"), region=info.get("region"),
-                       log=lambda s: log.info(f"avatar {aid}: {s}"))
+                       float(m.get("body_motion", 1.0)), face=mine or info.get("face"), region=region,
+                       exact=bool(drawn), log=lambda s: log.info(f"avatar {aid}: {s}"))
         else:
-            _make_ai_body(aid, eng, m, st, mine or info.get("face"), info.get("region"))
+            _make_ai_body(aid, eng, m, st, mine or info.get("face"), region, bool(drawn))
         m = _meta(aid)
         m[key] = "ready"
         m[f"body_sig_{eng}"] = sig
@@ -469,12 +574,12 @@ def _make_body(aid: str, eng: str):
             _save_meta(aid, m)
 
 
-def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region):
+def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exact: bool = False):
     """Run the AI movement engine (a separate process, once; it frees its GPU memory when done)."""
     import subprocess
     from PIL import Image
     img = Image.open(image_path(aid)).convert("RGB")
-    changed = body.analyse(img, idle_path(aid, eng), face_box, region)
+    changed = body.analyse(img, idle_path(aid, eng), face_box, region, exact)
     work = os.path.join(paths.TMP, f"motion_{aid}_{eng}")
     os.makedirs(work, exist_ok=True)
     Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
@@ -604,7 +709,7 @@ def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dic
     if a is None:
         raise RuntimeError("no avatar image available")
     req = {"audio_path": wav_path, "image_path": image_path(a["id"]), "out_path": out_path, "mux_audio": True,
-           "face": face(a["id"])}
+           "face": face(a["id"]), "area": face_area(_meta(a["id"]))}
     if eng == "ditto":
         req.update(head_motion=float(a.get("head_motion", 1.0)),
                    sampling_timesteps=int(_cfg().get("sampling_timesteps", 50)), half_rate=_half_rate())

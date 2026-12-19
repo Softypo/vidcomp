@@ -196,6 +196,16 @@ details (a necklace, a fold of clothing) a little; the face itself always comes 
 warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
 FlashHead, everything inside its face square stays still, so a close-up portrait gets little body movement.
 
+**Face area.** The *Face area* button on an avatar's card shows the picture with a box: inside it the talking face
+video plays, outside it the body loop moves. By default vidcomp chooses it (DITTO: the head as its idle loop moves
+it; FlashHead: a square about three face widths wide, which on half-body pictures takes much of the chest). Drag
+the box, resize it from its handles, or draw a new one; it must contain the face (dotted outline). *Automatic*
+goes back to vidcomp's choice; a card whose area you set says *Face area \**. With FlashHead the box also decides what
+it animates: the smallest square around the box (dashed), made at 512 x 512 and shown only inside the box. A
+smaller square gives a larger, sharper face, and the head and expression move a little more; if hair or a hand
+crosses the edge of a very tight box, its movement is cut off there. Saving renders the body loop again (with
+FlashHead, the idle loop too).
+
 ### Speed
 
 The video plays at 25 frames/s. With DITTO, if your GPU renders fewer than about 22 frames/s, vidcomp automatically

@@ -274,8 +274,19 @@ async def edit_avatar(aid: str, request: Request):
     if avatars.get(aid) is None:
         raise HTTPException(404, "unknown avatar")
     d = await request.json()
-    return avatars.update(aid, d.get("name"), d.get("head_motion"), d.get("body_motion"), d.get("body_style"),
-                          bool(d.get("new_take")))
+    try:
+        return await run_in_threadpool(avatars.update, aid, d.get("name"), d.get("head_motion"), d.get("body_motion"),
+                                       d.get("body_style"), bool(d.get("new_take")),
+                                       d["face_area"] if "face_area" in d else avatars._UNSET)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/avatars/{aid}/area")
+def avatar_area(aid: str):
+    if avatars.get(aid) is None:
+        raise HTTPException(404, "unknown avatar")
+    return avatars.area_info(aid)
 
 
 @app.delete("/api/avatars/{aid}")

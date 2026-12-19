@@ -171,12 +171,24 @@ def motion_one_breath(i: int, n: int):
     return ((1 - math.cos(a)) / 2) ** 1.3, math.sin(a + 0.4), math.sin(a + 2.2)
 
 
-def analyse(img, idle_video: str | None, face=None, region=None) -> np.ndarray:
+def analyse(img, idle_video: str | None, face=None, region=None, exact: bool = False) -> np.ndarray:
     """The changed-area map for a picture (see changed_area), always
     including the whole head around a found face (the jaw moves more in
-    speech than at rest)."""
+    speech than at rest). exact: region is the face area the user drew;
+    use just that, so the renderer's video (with its soft edge) covers
+    about that rectangle."""
     W, H = img.size
     changed = changed_area(img, idle_video, region)
+    if exact and region:
+        m = max(2, round(0.03 * LOW))       # the overlay's margin (see _masks): pull the inner edges in by it
+        h, w = changed.shape
+        ys, xs = np.nonzero(changed)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        changed[:] = False
+        changed[y0 + (m if y0 > 0 else 0):y1 - (m if y1 < h else 0), x0 + (m if x0 > 0 else 0):x1 - (m if x1 < w else 0)] = True
+        if not changed.any():
+            raise ValueError("the face area is too small")
+        return changed
     if face:
         x, y, fw, fh = face
         sc = changed.shape[1] / W
@@ -253,12 +265,12 @@ class Encoder:
 
 
 def build(image_path: str, idle_video: str, out_video: str, out_mask: str, strength: float = 1.0,
-          face=None, region=None, log=lambda m: None) -> dict:
+          face=None, region=None, exact: bool = False, log=lambda m: None) -> dict:
     """The simple body loop: the picture warped (no model), 10 s."""
     from PIL import Image
     img = Image.open(image_path).convert("RGB")
     W, H = img.size
-    changed = analyse(img, idle_video, face, region)
+    changed = analyse(img, idle_video, face, region, exact)
     enc = Encoder(out_video, W, H)
     try:
         for f in warp_frames(img, changed, face, strength, FPS * LOOP_SECONDS):
