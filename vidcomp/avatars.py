@@ -110,6 +110,33 @@ def mask_path(aid: str, eng: str) -> str:
     return os.path.join(_dir(aid), f"mask_{eng}.png")
 
 
+def area_mask_path(aid: str) -> str:
+    return os.path.join(_dir(aid), "mask_area.png")
+
+
+_area_lock = threading.Lock()
+
+
+def _area_mask(aid: str, m: dict) -> str | None:
+    """The drawn face area as an overlay mask, for when there is no body loop (body movement off,
+    or its loop not made yet): the renderer's videos then show only there, over the still picture,
+    as they do over a body loop. None without a drawn area."""
+    area = face_area(m)
+    if not area:
+        return None
+    p = area_mask_path(aid)
+    sig = f"v{body.VERSION}|{','.join(map(str, area))}|{int(os.path.getmtime(image_path(aid)))}"
+    with _area_lock:
+        if _meta(aid).get("area_mask_sig") != sig or not os.path.isfile(p):
+            from PIL import Image
+            img = Image.open(image_path(aid)).convert("RGB")
+            body.save_mask(body.analyse(img, None, None, area, exact=True), img.size, p)
+            mm = _meta(aid)
+            mm["area_mask_sig"] = sig
+            _save_meta(aid, mm)
+    return p
+
+
 def ai_raw_path(aid: str) -> str:
     """The AI's own frames, shared by the renderers (only the head pinning differs)."""
     return os.path.join(_dir(aid), "body_ai_raw.mkv")
@@ -426,6 +453,14 @@ def get(aid: str) -> dict | None:
     st = m.get(_status_key(eng), "pending")
     body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, eng, m)
     bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
+    amask = ""
+    if idle_ok and not body_ok and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True))):
+        try:
+            p = _area_mask(aid, m)
+            if p:
+                amask = f"/data/avatars/{aid}/mask_area.png?v={int(os.path.getmtime(p))}"
+        except Exception as e:
+            log.warning(f"avatar {aid}: no face area mask ({e})")
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_level": ai_level(m),
             "body_prompt": ai_prompt(m), "body_cfg": ai_cfg(m),
@@ -437,6 +472,7 @@ def get(aid: str) -> dict | None:
             "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending",
             "body_url": f"/data/avatars/{aid}/body_{eng}.mp4?v={bt}" if body_ok else "",
             "mask_url": f"/data/avatars/{aid}/mask_{eng}.png?v={bt}" if body_ok else "",
+            "area_mask_url": amask,     # no body loop, but a drawn face area: the videos show only there
             "body_status": ("off" if not _body_wanted(eng, m) else "ready" if body_ok
                             else m.get(f"body_status_{eng}", "pending"))}
 

@@ -243,7 +243,8 @@ goes back to vidcomp's choice; a card whose area you set says *Face area \**. Wi
 it animates: the smallest square around the box (dashed), made at 512 x 512 and shown only inside the box. A
 smaller square gives a larger, sharper face, and the head and expression move a little more; if hair or a hand
 crosses the edge of a very tight box, its movement is cut off there. Saving renders the body loop again (with
-FlashHead, the idle loop too).
+FlashHead, the idle loop too). A drawn area also applies without a body loop (body movement *Off*, or while its
+loop is being made): the talking face shows only inside the box, and the rest of the picture stays still.
 
 ### Speed
 

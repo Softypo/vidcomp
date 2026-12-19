@@ -138,6 +138,12 @@ function showAvatar() {
     body.classList.remove("hidden");
     frame.style.setProperty("--mask", `url("${a.mask_url}")`);
     frame.classList.add("masked");
+  } else if (a?.area_mask_url) {
+    // no body loop (body movement off, or its loop not made yet), but a face area was drawn:
+    // the renderer's videos show only inside it, over the still picture
+    body.classList.add("hidden"); body.removeAttribute("src");
+    frame.style.setProperty("--mask", `url("${a.area_mask_url}")`);
+    frame.classList.add("masked");
   } else {
     body.classList.add("hidden"); body.removeAttribute("src");
     frame.classList.remove("masked");
