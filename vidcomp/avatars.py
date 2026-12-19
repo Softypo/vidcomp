@@ -6,6 +6,11 @@ Two renderers share one HTTP interface (/health, /render, /idle, /prepare,
   flashhead  SoulX-FlashHead Lite (optional install): livelier face, 512x512
 Settings > Avatars picks one (config avatar.engine). Idle loops are kept per
 renderer, so switching back and forth does not re-render them.
+
+Body movement (vidcomp/body.py): after an idle loop, a looping video of the
+whole picture breathing is made for the same renderer, with a mask of the
+area the renderer's videos change; the page plays the renderer's videos on
+top, masked, so only the head comes from them.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ import uuid
 
 import httpx
 
-from . import config, gpu, paths
+from . import body, config, gpu, paths
 from .log import log
 from .procs import EngineProcess
 
@@ -77,7 +82,7 @@ def proc() -> EngineProcess:
     return PROCS[engine()]
 
 _lock = threading.Lock()
-_idle_queue: list[str] = []
+_idle_queue: list[tuple[str, bool]] = []     # (avatar id, render the idle loop again)
 _idle_cv = threading.Condition()
 
 
@@ -95,6 +100,33 @@ def image_path(aid: str) -> str:
 def idle_path(aid: str, eng: str | None = None) -> str:
     eng = eng or engine()
     return os.path.join(_dir(aid), "idle.mp4" if eng == "ditto" else f"idle_{eng}.mp4")
+
+
+def body_path(aid: str, eng: str) -> str:
+    return os.path.join(_dir(aid), f"body_{eng}.mp4")
+
+
+def mask_path(aid: str, eng: str) -> str:
+    return os.path.join(_dir(aid), f"mask_{eng}.png")
+
+
+def _body_wanted(eng: str, m: dict) -> bool:
+    """Body movement needs the renderer's videos to be the whole picture."""
+    return float(m.get("body_motion", 1.0)) > 0 and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True)))
+
+
+def _body_sig(aid: str, eng: str, m: dict) -> str:
+    """What a body loop depends on: its own settings and the idle loop it was made from."""
+    try:
+        t = int(os.path.getmtime(idle_path(aid, eng)))
+    except OSError:
+        t = 0
+    return f"v{body.VERSION}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
+
+
+def _body_fresh(aid: str, eng: str, m: dict) -> bool:
+    return (os.path.isfile(body_path(aid, eng)) and os.path.isfile(mask_path(aid, eng))
+            and m.get(f"body_sig_{eng}") == _body_sig(aid, eng, m))
 
 
 def _status_key(eng: str) -> str:
@@ -139,11 +171,17 @@ def get(aid: str) -> dict | None:
     ip = idle_path(aid, eng)
     idle_ok = _idle_fresh(aid, eng, m)
     st = m.get(_status_key(eng), "pending")
+    body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, eng, m)
+    bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
-            "created": m.get("created", 0),
+            "body_motion": m.get("body_motion", 1.0), "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
-            "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending"}
+            "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending",
+            "body_url": f"/data/avatars/{aid}/body_{eng}.mp4?v={bt}" if body_ok else "",
+            "mask_url": f"/data/avatars/{aid}/mask_{eng}.png?v={bt}" if body_ok else "",
+            "body_status": ("off" if not _body_wanted(eng, m) else "ready" if body_ok
+                            else m.get(f"body_status_{eng}", "pending"))}
 
 
 def list_all() -> list[dict]:
@@ -194,7 +232,8 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
     return get(aid)
 
 
-def update(aid: str, name: str | None = None, head_motion: float | None = None) -> dict | None:
+def update(aid: str, name: str | None = None, head_motion: float | None = None,
+           body_motion: float | None = None) -> dict | None:
     m = _meta(aid)
     regen = False
     if name is not None:
@@ -202,7 +241,12 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None) 
     if head_motion is not None and float(head_motion) != float(m.get("head_motion", 1.0)):
         m["head_motion"] = float(head_motion)
         regen = True
+    rebody = body_motion is not None and float(body_motion) != float(m.get("body_motion", 1.0))
+    if rebody:
+        m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
     _save_meta(aid, m)
+    if rebody and not (regen and engine() == "ditto"):
+        queue_body(aid)
     if regen:   # head movement only affects DITTO's idle loop
         if engine() == "ditto":
             queue_idle(aid)
@@ -232,12 +276,26 @@ def ensure_default():
 
 
 def queue_idle(aid: str):
+    """Render the avatar's idle loop (again), then its body loop."""
     m = _meta(aid)
     m[_status_key(engine())] = "pending"
     _save_meta(aid, m)
+    _enqueue(aid, True)
+
+
+def queue_body(aid: str):
+    """Make the avatar's body loop (again); the idle loop only if it is missing."""
+    _enqueue(aid, False)
+
+
+def _enqueue(aid: str, idle: bool):
     with _idle_cv:
-        if aid not in _idle_queue:
-            _idle_queue.append(aid)
+        for i, (a, was) in enumerate(_idle_queue):
+            if a == aid:
+                _idle_queue[i] = (a, was or idle)
+                break
+        else:
+            _idle_queue.append((aid, idle))
         _idle_cv.notify()
 
 
@@ -246,41 +304,83 @@ def _idle_worker():
         with _idle_cv:
             while not _idle_queue:
                 _idle_cv.wait()
-            aid = _idle_queue.pop(0)
+            aid, redo = _idle_queue.pop(0)
         if not os.path.isfile(image_path(aid)):
             continue
         eng = engine()
-        p = PROCS[eng]
-        key = _status_key(eng)
-        try:
+        if redo or not _idle_fresh(aid, eng, _meta(aid)):
+            if not _make_idle(aid, eng):
+                continue
+        m = _meta(aid)
+        if _body_wanted(eng, m) and not _body_fresh(aid, eng, m):
+            _make_body(aid, eng)
+
+
+def _make_idle(aid: str, eng: str) -> bool:
+    p = PROCS[eng]
+    key = _status_key(eng)
+    try:
+        p.ensure(wait=True)
+        m = _meta(aid)
+        m[key] = "rendering"
+        _save_meta(aid, m)
+        tmp = idle_path(aid, eng) + ".tmp.mp4"
+        r = httpx.post(p.url + "/idle", timeout=1800, json={
+            "image_path": image_path(aid), "out_path": tmp,
+            "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0))})
+        if r.status_code != 200:
+            raise RuntimeError(r.text[:300])
+        os.replace(tmp, idle_path(aid, eng))
+        m = _meta(aid)
+        m[key] = "ready"
+        m[f"idle_sig_{eng}"] = _idle_sig(eng)
+        _save_meta(aid, m)
+        log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
+        return True
+    except Exception as e:
+        log.error(f"idle loop for {aid} ({LABELS[eng]}) failed: {e}")
+        if os.path.isdir(_dir(aid)):
+            m = _meta(aid)
+            m[key] = "error"
+            _save_meta(aid, m)
+        return False
+
+
+def _make_body(aid: str, eng: str):
+    p = PROCS[eng]
+    key = f"body_status_{eng}"
+    try:
+        m = _meta(aid)
+        m[key] = "rendering"
+        _save_meta(aid, m)
+        face = {}
+        try:   # where the face is, and the area the renderer changes (FlashHead's square)
             p.ensure(wait=True)
-            m = _meta(aid)
-            m[key] = "rendering"
-            _save_meta(aid, m)
-            tmp = idle_path(aid, eng) + ".tmp.mp4"
-            r = httpx.post(p.url + "/idle", timeout=1800, json={
-                "image_path": image_path(aid), "out_path": tmp,
-                "seconds": float(_cfg().get("idle_seconds", 8)), "head_motion": float(m.get("head_motion", 1.0))})
-            if r.status_code != 200:
-                raise RuntimeError(r.text[:300])
-            os.replace(tmp, idle_path(aid, eng))
-            m = _meta(aid)
-            m[key] = "ready"
-            m[f"idle_sig_{eng}"] = _idle_sig(eng)
-            _save_meta(aid, m)
-            log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
+            r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid)})
+            if r.status_code == 200:
+                face = r.json()
         except Exception as e:
-            log.error(f"idle loop for {aid} ({LABELS[eng]}) failed: {e}")
-            if os.path.isdir(_dir(aid)):
-                m = _meta(aid)
-                m[key] = "error"
-                _save_meta(aid, m)
+            log.warning(f"body loop for {aid}: no face position from {LABELS[eng]} ({e}); estimating it")
+        t0 = time.time()
+        sig = _body_sig(aid, eng, m)
+        body.build(image_path(aid), idle_path(aid, eng), body_path(aid, eng), mask_path(aid, eng),
+                   float(m.get("body_motion", 1.0)), face=face.get("face"), region=face.get("region"),
+                   log=lambda s: log.info(f"avatar {aid}: {s}"))
+        m = _meta(aid)
+        m[key] = "ready"
+        m[f"body_sig_{eng}"] = sig
+        _save_meta(aid, m)
+        log.info(f"body loop ready for avatar {aid} ({LABELS[eng]}, {time.time() - t0:.0f} s)")
+    except Exception as e:
+        log.error(f"body loop for {aid} ({LABELS[eng]}) failed: {e}")
+        if os.path.isdir(_dir(aid)):
+            m = _meta(aid)
+            m[key] = "error"
+            _save_meta(aid, m)
 
 
 def start_background():
-    for a in list_all():
-        if a["idle_status"] != "ready":
-            queue_idle(a["id"])   # no-op for ids already queued
+    _queue_stale()
     threading.Thread(target=_idle_worker, daemon=True).start()
 
     if wanted_engine() != engine():
@@ -310,9 +410,12 @@ def restart():
 
 
 def _queue_stale():
+    """Queue the avatars whose idle or body loop is missing or out of date."""
     for a in list_all():
         if a["idle_status"] != "ready":
             queue_idle(a["id"])
+        elif a["body_status"] not in ("ready", "off"):
+            queue_body(a["id"])
 
 
 def switch_engine():

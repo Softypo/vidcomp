@@ -131,7 +131,17 @@ function currentAvatar() {
 
 function showAvatar() {
   const a = currentAvatar();
-  const idle = $("idle"), still = $("still");
+  const idle = $("idle"), still = $("still"), body = $("bodyLoop"), frame = $("frame");
+  if (a?.body_url && a.mask_url) {
+    // body movement: the breathing loop underneath, the renderer's videos masked to the head area
+    if (!body.src.endsWith(a.body_url)) { body.src = a.body_url; body.play().catch(() => {}); }
+    body.classList.remove("hidden");
+    frame.style.setProperty("--mask", `url("${a.mask_url}")`);
+    frame.classList.add("masked");
+  } else {
+    body.classList.add("hidden"); body.removeAttribute("src");
+    frame.classList.remove("masked");
+  }
   if (!a) { still.removeAttribute("src"); idle.removeAttribute("src"); return; }
   still.src = a.image_url;
   if (a.idle_url) {
@@ -605,6 +615,7 @@ function moveAll(nodes, dest, before = null) {
   for (const n of nodes) dest.insertBefore(n, before);
   for (const v of playing) v.play().catch(() => {});
   $("idle").play().catch(() => {});
+  if ($("bodyLoop").src) $("bodyLoop").play().catch(() => {});
 }
 
 async function popOut() {

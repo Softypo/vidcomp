@@ -351,19 +351,28 @@ const TABS = {
     const draw = async () => {
       const items = await api("/api/avatars");
       list.replaceChildren(...items.map((a) => {
-        const m = { name: a.name, head_motion: a.head_motion };
+        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion ?? 1 };
+        const bodyBusy = a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering");
+        const [pill, pillText] = a.idle_status === "error" ? ["bad", "idle failed"]
+          : a.idle_status !== "ready" ? ["warn", "rendering idle..."]
+          : bodyBusy ? ["warn", "adding body movement..."]
+          : a.body_status === "error" ? ["bad", "body movement failed"] : ["ok", "ready"];
         return h("div", { class: "card avatar-card" },
           a.idle_url ? h("video", { src: a.idle_url, muted: true, loop: true, autoplay: true, playsinline: true, poster: a.image_url }) : h("img", { src: a.image_url }),
           h("div", { class: "row", style: "margin-top:10px" }, h("strong", { class: "grow" }, a.name),
-            h("span", { class: "pill " + (a.idle_status === "ready" ? "ok" : a.idle_status === "error" ? "bad" : "warn") }, a.idle_status === "ready" ? "ready" : a.idle_status === "error" ? "idle failed" : "rendering idle...")),
+            h("span", { class: "pill " + pill }, pillText)),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)")), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
+          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Body movement"), range(m, "body_motion", 0, 2, 0.1, (v) => (v ? v.toFixed(1) : "off")),
+            h("div", { class: "help" }, "Breathing and a slight sway of the arms around the talking face. 0 = off." +
+              (av.engine === "flashhead" && av.flashhead?.full_frame === false ? " Needs Picture: the whole picture." : ""))),
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
             h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${a.name}?`)) { await api(`/api/avatars/${a.id}`, { method: "DELETE" }); draw(); } } }, "Delete")));
       }));
-      return items.some((a) => a.idle_status !== "ready" && a.idle_status !== "error");
+      return items.some((a) => (a.idle_status !== "ready" && a.idle_status !== "error") ||
+        (a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering")));
     };
     const pending = await draw();
     if (pending) timer = setInterval(async () => { if (!(await draw())) clearInterval(timer); }, 4000);

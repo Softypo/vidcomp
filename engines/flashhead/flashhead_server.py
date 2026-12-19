@@ -16,6 +16,8 @@ Endpoints
   POST /prefetch {audio_path}  -> {ok: false} (nothing to prefetch)
   POST /idle     JSON          {image_path, out_path, seconds?}  -> {ok, frames, seconds}
   POST /prepare  JSON          {image_path}  load an avatar ahead of time
+  POST /face     JSON          {image_path}  -> {face, region, full_frame}: where the face
+                               is, and the square of the picture the videos change
 """
 from __future__ import annotations
 
@@ -99,16 +101,29 @@ def log(msg):
 # Face crop: FlashHead works on a square head-and-shoulders picture.
 
 
-def face_box(img: Image.Image) -> tuple[int, int, int]:
+def find_face(img: Image.Image):
+    """(x, y, w, h) of the largest face, front or side view, or None."""
+    w, h = img.size
+    gray = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2GRAY)
+    size = (max(24, min(w, h) // 16),) * 2
+    for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+        cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, name))
+        found = [tuple(int(v) for v in f) for f in cascade.detectMultiScale(gray, 1.1, 5, minSize=size)]
+        if "profile" in name:     # this one only finds faces turned one way: look in the mirror too
+            found += [(w - x - fw, y, fw, fh) for x, y, fw, fh in
+                      (tuple(int(v) for v in f) for f in cascade.detectMultiScale(gray[:, ::-1].copy(), 1.1, 5, minSize=size))]
+        if found:
+            return max(found, key=lambda f: f[2] * f[3])
+    return None
+
+
+def face_box(img: Image.Image, face=None) -> tuple[int, int, int]:
     """(left, top, side) of the square to animate: about three face widths,
     the face a little above the middle, kept inside the picture."""
     w, h = img.size
-    gray = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2GRAY)
-    cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
-    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(max(32, min(w, h) // 12),) * 2)
     short = min(w, h)
-    if len(faces):
-        fx, fy, fw, fh = max(faces, key=lambda f: f[2] * f[3])
+    if face:
+        fx, fy, fw, fh = face
         side = int(min(short, max(fw * 3.0, short * 0.45)))
         cx, cy = fx + fw / 2, fy + fh / 2
         left, top = cx - side / 2, cy - side * 0.45
@@ -281,7 +296,7 @@ class FlashHead:
         if key == self.image_key:
             return
         img = ImageOps.exif_transpose(Image.open(image_path)).convert("RGB")
-        box = face_box(img)
+        box = face_box(img, find_face(img))
         left, top, side = box
         crop = img.crop((left, top, left + side, top + side)).resize((self.size, self.size), Image.LANCZOS)
         fhp.get_cond_image_dict = lambda *_a, **_k: {"avatar": crop}
@@ -395,7 +410,7 @@ class FlashHead:
 # ---------------------------------------------------------------------------
 
 app = FastAPI()
-STATE = {"fh": None, "error": None, "loading": True}
+STATE = {"fh": None, "error": None, "loading": True, "full_frame": True}
 
 
 class RenderReq(BaseModel):
@@ -465,6 +480,20 @@ def idle(req: IdleReq):
         raise HTTPException(500, f"{type(e).__name__}: {e}")
 
 
+@app.post("/face")
+def face(req: PrepareReq):
+    """Where the face is, and the area of the picture the videos change
+    (None when the videos are only the animated square)."""
+    if not os.path.isfile(req.image_path):
+        raise HTTPException(400, f"file not found: {req.image_path}")
+    img = ImageOps.exif_transpose(Image.open(req.image_path)).convert("RGB")
+    f = find_face(img)
+    left, top, side = face_box(img, f)
+    full = STATE["full_frame"]
+    return {"face": list(f) if f else None, "full_frame": full,
+            "region": [left, top, side, side] if full else None}
+
+
 @app.post("/prepare")
 def prepare(req: PrepareReq):
     fh = _need()
@@ -484,6 +513,7 @@ def _check_installed():
 
 
 def _load(args):
+    STATE["full_frame"] = not args.crop_only
     try:
         _check_installed()
         if not torch.cuda.is_available():

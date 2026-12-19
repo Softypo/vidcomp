@@ -273,7 +273,7 @@ async def edit_avatar(aid: str, request: Request):
     if avatars.get(aid) is None:
         raise HTTPException(404, "unknown avatar")
     d = await request.json()
-    return avatars.update(aid, d.get("name"), d.get("head_motion"))
+    return avatars.update(aid, d.get("name"), d.get("head_motion"), d.get("body_motion"))
 
 
 @app.delete("/api/avatars/{aid}")

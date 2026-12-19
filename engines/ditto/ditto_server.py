@@ -13,6 +13,7 @@ Endpoints
   POST /idle     JSON          {image_path, out_path, seconds?, head_motion?}
                                -> {ok, frames, seconds}
   POST /prepare  JSON          {image_path}  register the avatar ahead of time
+  POST /face     JSON          {image_path}  -> {face, region: null, full_frame: true}
 """
 from __future__ import annotations
 
@@ -325,6 +326,35 @@ def idle(req: IdleReq):
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
+
+
+def find_face(image_path: str):
+    """(x, y, w, h) of the largest face, front or side view, or None."""
+    import cv2
+    gray = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        return None
+    h, w = gray.shape
+    size = (max(24, min(w, h) // 16),) * 2
+    for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+        cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, name))
+        found = [tuple(int(v) for v in f) for f in cascade.detectMultiScale(gray, 1.1, 5, minSize=size)]
+        if "profile" in name:     # this one only finds faces turned one way: look in the mirror too
+            found += [(w - x - fw, y, fw, fh) for x, y, fw, fh in
+                      (tuple(int(v) for v in f) for f in cascade.detectMultiScale(gray[:, ::-1].copy(), 1.1, 5, minSize=size))]
+        if found:
+            return max(found, key=lambda f: f[2] * f[3])
+    return None
+
+
+@app.post("/face")
+def face(req: PrepareReq):
+    """Where the face is. DITTO changes the head area only, found from its
+    idle loop by the app, so no region here."""
+    if not os.path.isfile(req.image_path):
+        raise HTTPException(400, f"file not found: {req.image_path}")
+    f = find_face(req.image_path)
+    return {"face": list(f) if f else None, "region": None, "full_frame": True}
 
 
 @app.post("/prepare")

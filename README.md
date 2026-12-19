@@ -171,6 +171,14 @@ size and shape, like DITTO's (or choose *Picture: only the animated square*). Th
 frame is upscaled with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)'s compact model to the picture's
 resolution. It costs about 60 ms per frame on an RTX 3060 and much less on faster cards.
 
+**Body movement.** Pictures that show more than the face (half or full body) can breathe: after the idle loop,
+vidcomp makes a 10-second loop of the whole picture in which the chest rises and falls twice and the arms sway
+slightly, by gently warping the picture itself (no AI model, about 15 seconds of processor time per avatar). The
+renderer's videos play on top of it, cut out around the head with a soft edge; the area under them never moves,
+so the two always line up. Each avatar has a *Body movement* slider (0 = off, 1 = subtle, 2 = stronger). The warp
+does not know where the body ends, so background right next to the arms and chest moves along a little. With
+FlashHead, everything inside its face square stays still, so a close-up portrait gets little body movement.
+
 ### Speed
 
 The video plays at 25 frames/s. With DITTO, if your GPU renders fewer than about 22 frames/s, vidcomp automatically
