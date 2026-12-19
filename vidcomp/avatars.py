@@ -116,7 +116,12 @@ def ai_raw_path(aid: str) -> str:
 
 
 # body movement styles: simple = the warp (vidcomp/body.py); ai_* = engines/motion (LTX-Video)
-BODY_STYLES = ("off", "simple", "ai_warp", "ai_calm", "ai_lively")
+BODY_STYLES = ("off", "simple", "ai_warp", "ai")
+# the "ai" style's Movement slider: the motion engine's style for each step. The loop's length is
+# what reliably changes how much the AI moves (other prompts and extra pinned frames did not:
+# a take either barely moves or the AI invents an action), so there are two steps.
+AI_LEVELS = {1: "ai_calm", 2: "ai_lively"}
+_OLD_AI = {"ai_calm": 1, "ai_lively": 2}     # styles of their own before the slider
 MOTION_PY = paths.engine_python("motion")
 MOTION_CKPT = os.path.join(paths.ENGINES, "motion", "checkpoints", "ltxv-2b-0.9.8-distilled.safetensors")
 
@@ -128,15 +133,45 @@ def motion_installed() -> bool:
 def body_style(m: dict) -> str:
     """The chosen style (avatars from before the styles: by their strength)."""
     st = m.get("body_style")
+    if st in _OLD_AI:
+        return "ai"
     if st in BODY_STYLES:
         return st
     return "simple" if float(m.get("body_motion", 1.0)) > 0 else "off"
 
 
+def ai_level(m: dict) -> int:
+    """The "ai" style's movement: 1 calm (5 s), 2 lively (10 s)."""
+    if m.get("body_style") in _OLD_AI:
+        return _OLD_AI[m["body_style"]]
+    try:
+        return max(1, min(len(AI_LEVELS), int(m.get("body_level", 1))))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _style_used(m: dict) -> str:
-    """The style actually made: the AI styles need their install, else the simple warp."""
+    """The style actually made, as the motion engine names it: the AI styles need
+    their install, else the simple warp."""
     st = body_style(m)
-    return "simple" if st.startswith("ai_") and not motion_installed() else st
+    if st.startswith("ai") and not motion_installed():
+        return "simple"
+    return AI_LEVELS[ai_level(m)] if st == "ai" else st
+
+
+def _set_style(m: dict, style: str | None, level) -> bool:
+    """Store a style and movement level from the page (old style names too); True if it changed."""
+    if style in _OLD_AI:
+        style, level = "ai", _OLD_AI[style]
+    before = (body_style(m), ai_level(m))
+    if style in BODY_STYLES:
+        m["body_style"] = style
+    elif m.get("body_style") in _OLD_AI:
+        m["body_style"] = "ai"
+    if level is not None or before[0] == "ai":
+        m["body_level"] = max(1, min(len(AI_LEVELS), int(level if level is not None else before[1])))
+    return (body_style(m), ai_level(m) if body_style(m) == "ai" else 0) != \
+        (before[0], before[1] if before[0] == "ai" else 0)
 
 
 def _body_wanted(eng: str, m: dict) -> bool:
@@ -196,14 +231,46 @@ def area_info(aid: str) -> dict:
     m = _meta(aid)
     eng = engine()
     img = Image.open(image_path(aid)).convert("RGB")
-    W, H = img.size
     f = face(aid)
+    auto = _auto_area(img, f, eng, idle_path(aid, eng) if os.path.isfile(idle_path(aid, eng)) else None)
+    return {"size": list(img.size), "face": f, "area": face_area(m), "auto": auto, "engine": eng,
+            "image_url": f"/data/avatars/{aid}/image.png?v={int(os.path.getmtime(image_path(aid)))}"}
+
+
+def preview_area(src_path: str) -> dict:
+    """area_info for a picture not uploaded yet (to draw its face area first): the
+    picture as it will be stored (as a data URL), its face and the automatic area."""
+    import base64
+    import io
+    from PIL import Image
+    tmp = os.path.join(paths.TMP, f"preview_{uuid.uuid4().hex[:8]}.png")
+    try:
+        _prepare_image(src_path, tmp)
+        with _face_lock:
+            f = faces.find(tmp)
+        img = Image.open(tmp).convert("RGB")
+        img.load()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    eng = engine()
+    return {"size": list(img.size), "face": f, "area": None, "auto": _auto_area(img, f, eng), "engine": eng,
+            "image_url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+def _auto_area(img, f, eng: str, idle: str | None = None) -> list[int] | None:
+    """The area the renderer uses when none is drawn."""
+    W, H = img.size
     auto = None
     if eng == "flashhead":
         auto = _fh_square(W, H, f)
     else:   # DITTO: what its idle loop moves, plus the head around the face (as the body loop uses it)
         try:
-            ch = body.analyse(img, idle_path(aid, eng) if os.path.isfile(idle_path(aid, eng)) else None, f)
+            ch = body.analyse(img, idle, f)
             ys, xs = ch.nonzero()
             s = W / ch.shape[1]
             mg = max(2, round(0.03 * body.LOW))
@@ -215,8 +282,7 @@ def area_info(aid: str) -> dict:
         if auto is None and f:
             x, y, fw, fh = f
             auto = [round(x - 0.45 * fw), round(y - 0.55 * fh), round(1.9 * fw), round(1.85 * fh)]
-    return {"size": [W, H], "face": f, "area": face_area(m), "auto": auto, "engine": eng,
-            "image_url": f"/data/avatars/{aid}/image.png?v={int(os.path.getmtime(image_path(aid)))}"}
+    return auto
 
 
 def check_area(aid: str, area) -> list[int] | None:
@@ -330,7 +396,8 @@ def get(aid: str) -> dict | None:
     body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, eng, m)
     bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
-            "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_style_used": _style_used(m),
+            "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_level": ai_level(m),
+            "body_style_used": _style_used(m),
             "face_area": face_area(m),
             "created": m.get("created", 0),
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
@@ -377,17 +444,26 @@ def _prepare_image(src: str, dst: str):
 
 
 def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None = None,
-        style: str = "simple") -> dict:
+        style: str = "simple", level: int | None = None, body_motion: float | None = None, area=None) -> dict:
+    """area: a face area drawn before uploading ([x, y, w, h] in the stored picture), or None."""
     aid = aid or ("a_" + uuid.uuid4().hex[:8])
     os.makedirs(_dir(aid), exist_ok=True)
     try:
         _prepare_image(src_path, image_path(aid))
+        m = {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
+             "body_style": "simple", "body_seed": 1, _status_key(engine()): "pending"}
+        _set_style(m, style, level)
+        if body_motion is not None:
+            m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
+        _save_meta(aid, m)
+        if area is not None:
+            area = check_area(aid, area)       # finds the face first
+            m = _meta(aid)
+            m["face_area"] = area
+            _save_meta(aid, m)
     except Exception:
         shutil.rmtree(_dir(aid), ignore_errors=True)
         raise
-    _save_meta(aid, {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
-                     "body_style": style if style in BODY_STYLES else "simple", "body_seed": 1,
-                     _status_key(engine()): "pending"})
     queue_idle(aid)
     return get(aid)
 
@@ -397,7 +473,7 @@ _UNSET = object()
 
 def update(aid: str, name: str | None = None, head_motion: float | None = None,
            body_motion: float | None = None, style: str | None = None, new_take: bool = False,
-           area=_UNSET) -> dict | None:
+           area=_UNSET, level: int | None = None) -> dict | None:
     m = _meta(aid)
     regen = False
     rearea = False
@@ -417,8 +493,7 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
     rebody = body_motion is not None and float(body_motion) != float(m.get("body_motion", 1.0))
     if rebody:
         m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
-    if style in BODY_STYLES and style != body_style(m):
-        m["body_style"] = style
+    if _set_style(m, style, level):
         rebody = True
     if new_take:   # the AI styles: another random seed, another take
         m["body_seed"] = int(m.get("body_seed", 1)) + 1

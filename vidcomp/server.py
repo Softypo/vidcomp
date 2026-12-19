@@ -253,13 +253,36 @@ def list_avatars():
 
 @app.post("/api/avatars")
 async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_motion: float = Form(1.0),
-                     body_style: str = Form("simple")):
+                     body_style: str = Form("simple"), body_level: int | None = Form(None),
+                     body_motion: float | None = Form(None), face_area: str = Form("")):
     tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(image.filename or '')[1]}")
     with open(tmp, "wb") as f:
         f.write(await image.read())
     try:
+        area = json.loads(face_area) if face_area.strip() else None
+        if area is not None and (not isinstance(area, list) or len(area) != 4):
+            raise ValueError("face_area must be [x, y, w, h]")
         return await run_in_threadpool(avatars.add, tmp, name or os.path.splitext(image.filename or "Avatar")[0],
-                                       head_motion, None, body_style)
+                                       head_motion, None, body_style, body_level, body_motion, area)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "face_area must be [x, y, w, h]")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+@app.post("/api/avatars/preview-area")
+async def preview_avatar_area(image: UploadFile = File(...)):
+    """For drawing the face area of a picture before uploading it."""
+    tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(image.filename or '')[1]}")
+    with open(tmp, "wb") as f:
+        f.write(await image.read())
+    try:
+        return await run_in_threadpool(avatars.preview_area, tmp)
     except ValueError as e:
         raise HTTPException(400, str(e))
     finally:
@@ -277,7 +300,7 @@ async def edit_avatar(aid: str, request: Request):
     try:
         return await run_in_threadpool(avatars.update, aid, d.get("name"), d.get("head_motion"), d.get("body_motion"),
                                        d.get("body_style"), bool(d.get("new_take")),
-                                       d["face_area"] if "face_area" in d else avatars._UNSET)
+                                       d["face_area"] if "face_area" in d else avatars._UNSET, d.get("body_level"))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

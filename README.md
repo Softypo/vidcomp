@@ -193,14 +193,26 @@ you upload an avatar, or later on its card in Settings > Avatars:
 | Off | The picture stays still around the face | |
 | Simple | The chest rises and falls and the arms sway slightly, by gently warping the picture (no AI model). 10-second loop | about 15 s, processor |
 | AI over simple | The same breathing, redrawn by an AI video model so cloth and skin move naturally. Works well for drawings and anime too. 5-second loop | 1 to 2 min, GPU |
-| AI calm | The AI model's own small natural movements; starts and ends on the picture. Best for photos. 5-second loop | about 1 min, GPU |
-| AI lively | The same, 10 seconds: more movement (a hand may shift, the head may nod a little before settling back). Best for photos | 2 to 3 min, GPU |
+| AI | The AI model's own natural movements, made from the picture; starts and ends on it. Best for photos. Its **Movement** slider: *Calm* or *Lively* (below) | 1 to 3 min, GPU |
+
+*AI*'s **Movement** slider:
+
+| Movement | Loop | What happens | Made in |
+|---|---|---|---|
+| Calm (the default) | 5 s | Gentle breathing; on some pictures almost still | about 1 min |
+| Lively | 10 s | More movement: a hand may shift, the head may nod a little before settling back. Now and then the AI invents an action (a hand picks something up) or the whole picture drifts; then try **New take** | 2 to 3 min |
+
+The loop's length is what reliably changes how much the AI moves. Other descriptions of the movement, and pinning
+the picture again halfway through the loop, did not give steps in between: a take either barely moves or the AI
+takes over. For an amount you can set precisely, use *AI over simple* and its strength slider: the warp decides
+the movement and the AI only redraws it. Moving the slider makes the AI movement again. Avatars made with the
+earlier *AI calm* and *AI lively* styles show as *AI* at *Calm* and *Lively*, and keep their loops.
 
 *Simple* and *AI over simple* have a strength slider. The AI styles have a **New take** button: the model makes a
 different version each time, so if you do not like one, try another. The AI styles are an optional install (about
 6 GB, Settings > Status or `install.bat -BodyAI`); until it is installed they use *Simple*. They use [LTX-Video
 2B](https://huggingface.co/Lightricks/LTX-Video) (0.9.8 distilled) once per avatar, not while talking, and need
-about 9 GB of free GPU memory (13 GB for *AI lively*); with less they still work, more slowly, by keeping part of
+about 9 GB of free GPU memory (13 GB for the 10-second loops); with less they still work, more slowly, by keeping part of
 the model in main memory. The model runs in its own process, which exits when the loop is done. vidcomp keeps the
 AI's frames (`body_ai_raw.mkv` in the avatar's folder, about 25 MB), so switching renderers or moving the face area
 only redoes the last step, in seconds; a new take, another style or another picture makes new frames. With *AI
@@ -210,7 +222,8 @@ details (a necklace, a fold of clothing) a little; the face itself always comes 
 warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
 FlashHead, everything inside its face square stays still, so a close-up portrait gets little body movement.
 
-**Face area.** The *Face area* button on an avatar's card shows the picture with a box: inside it the talking face
+**Face area.** The *Face area* button on an avatar's card (or on the *Add an avatar* form, to set it before
+uploading: choose the image first) shows the picture with a box: inside it the talking face
 video plays, outside it the body loop moves. By default vidcomp chooses it (DITTO: the head as its idle loop moves
 it; FlashHead: a square about three face widths wide, which on half-body pictures takes much of the chest). Drag
 the box, resize it from its handles, or draw a new one; it must contain the face (dotted outline). *Automatic*

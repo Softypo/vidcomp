@@ -15,6 +15,7 @@ JOB.json:
   style     ai_warp   the simple warp, redrawn by the AI (5 s)
             ai_calm   the AI breathing, first and last frame = the picture (5 s)
             ai_lively the same, 10 s: more movement
+            (vidcomp shows these two as one style, "AI", with a Movement slider)
   strength  warp strength for ai_warp (1 = as the simple warp, x2 inside)
   seed      the random seed (another seed: another take)
   out       the MP4 to write (24 fps, the picture's size)

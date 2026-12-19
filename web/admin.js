@@ -28,6 +28,15 @@ function h(tag, attrs = {}, ...kids) {
 // Inside it the face renderer's video plays; the body loop moves the rest.
 async function editFaceArea(a, onSaved) {
   const info = await api(`/api/avatars/${a.id}/area`);
+  areaEditor(info, a.name, async (area) => {
+    await api(`/api/avatars/${a.id}`, { method: "PUT", json: { face_area: area } });
+    toast(info.engine === "flashhead" ? "Saved. The idle loop and body loop render again." : "Saved. The body loop renders again.");
+    onSaved && onSaved();
+  });
+}
+
+// info: {size, face, area, auto, engine, image_url}; onSave(area or null for automatic)
+function areaEditor(info, name, onSave) {
   const [W, H] = info.size;
   const fh = info.engine === "flashhead";
   let r = (info.area || info.auto || [W * 0.25, 0, W * 0.5, H * 0.5]).map(Number);
@@ -100,14 +109,12 @@ async function editFaceArea(a, onSaved) {
   stage.addEventListener("pointerup", end);
   stage.addEventListener("pointercancel", end);
   save.addEventListener("click", () => busy(save, async () => {
-    await api(`/api/avatars/${a.id}`, { method: "PUT", json: { face_area: custom ? r.map(Math.round) : null } });
+    await onSave(custom ? r.map(Math.round) : null);
     close();
-    toast(fh ? "Saved. The idle loop and body loop render again." : "Saved. The body loop renders again.");
-    onSaved && onSaved();
   }));
   const back = h("div", { class: "modal-back", onclick: (e) => { if (e.target === back) close(); } },
     h("div", { class: "card modal" },
-      h("h3", {}, `Face area: ${a.name}`),
+      h("h3", {}, `Face area: ${name}`),
       h("p", { class: "muted small" }, fh
         ? "Inside the box: FlashHead's talking face. Outside: the body loop. FlashHead animates the square around the box at 512 x 512 " +
           "and shows only the box; a smaller square gives a larger, sharper face, and the head moves a little more."
@@ -180,6 +187,21 @@ function range(obj, key, min, max, step, fmt = (v) => v, def = min, empty = null
   const inp = h("input", { type: "range", min, max, step, value: obj[key] ?? def,
     oninput: (e) => { obj[key] = Number(e.target.value); val.textContent = fmt(obj[key]); } });
   return [val, inp];
+}
+
+// The body movement style, and below it the slider that style has (redrawn when the style changes).
+// wrap(label, control, help) lays out one field.
+const AI_LEVELS = { 1: "Calm", 2: "Lively" };
+const AI_LEVEL_HELP = "Calm: a 5-second loop, gentle breathing; on some pictures almost still. Lively: 10 seconds, more " +
+  "movement, but the AI may invent an action (a hand picks something up); then try New take. Changing it makes the AI movement again.";
+function bodyFields(obj, styles, wrap, styleHelp, note) {
+  const extra = h("div");
+  const drawExtra = () => extra.replaceChildren(
+    obj.body_style === "ai" ? wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP)
+      : obj.body_style === "simple" || obj.body_style === "ai_warp"
+        ? wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), null) : "");
+  drawExtra();
+  return [wrap("Body movement", select(obj, "body_style", styles, drawExtra), styleHelp, note), extra];
 }
 
 function checkbox(obj, key, label) {
@@ -413,23 +435,43 @@ const TABS = {
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const motionOk = !!boot.avatar?.motion_installed;
     const ni = motionOk ? "" : " (not installed)";
-    const STYLES = [["off", "Off"], ["simple", "Simple"], ["ai_warp", "AI over simple" + ni],
-      ["ai_calm", "AI calm" + ni], ["ai_lively", "AI lively" + ni]];
+    const STYLES = [["off", "Off"], ["simple", "Simple"], ["ai_warp", "AI over simple" + ni], ["ai", "AI" + ni]];
     const styleHelp = "Simple: gentle breathing, made in seconds. AI over simple: the same breathing redrawn by AI, good for drawings too. " +
-      "AI calm / AI lively: natural movement, best for photos (5 s / 10 s loops). " +
+      "AI: natural movement made by AI from the picture, best for photos; choose how much with Movement. " +
       (motionOk ? "AI styles take one to a few minutes per avatar." : "AI styles need the optional install on the Status page; until then they use Simple.");
-    const up = { name: "", head_motion: 1.0, body_style: "simple" };
-    const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
+    const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, face_area: null };
+    let preview = null;      // the chosen picture's face and automatic area, for the face area editor
+    const areaBtn = h("button", { type: "button", title: "Optional: choose the part of the picture the talking face covers, before uploading" });
+    const areaLabel = () => { areaBtn.textContent = up.face_area ? "Face area *" : "Face area (optional)"; };
+    areaLabel();
+    areaBtn.addEventListener("click", () => busy(areaBtn, async () => {
+      if (!file.files[0]) throw new Error("choose an image first");
+      if (!preview) {
+        const fd = new FormData(); fd.append("image", file.files[0]);
+        preview = await api("/api/avatars/preview-area", { method: "POST", body: fd });
+      }
+      areaEditor({ ...preview, area: up.face_area }, up.name || "new avatar", async (area) => {
+        up.face_area = area;
+        areaLabel();
+        toast(area ? "Face area set: it is used when you upload" : "Automatic face area");
+      });
+    }));
+    const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp",
+      onchange: () => { preview = null; up.face_area = null; areaLabel(); } });
+    const upField = (label, control, help) => field(label, control, help);
     main.replaceChildren(
       h("h1", {}, "Avatars"),
       h("p", { class: "lead" }, "Any portrait photo or drawing with a clearly visible face, looking roughly at the camera. Each avatar gets a short idle loop rendered once."),
       h("div", { class: "card" }, h("h3", {}, "Add an avatar"),
         h("div", { class: "form" }, field("Image", file), field("Name", text(up, "name", { placeholder: "e.g. Ava" })),
           field("Head movement", range(up, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)), dittoOnly("0 = still, 1 = natural, 2 = lively")),
-          field("Body movement", select(up, "body_style", STYLES), styleHelp)),
+          ...bodyFields(up, STYLES, upField, styleHelp),
+          field("Face area", areaBtn, "Where the talking face goes; outside it, the body movement. Automatic if you skip it; you can also change it later.")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           if (!file.files[0]) throw new Error("choose an image");
           const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion); fd.append("body_style", up.body_style);
+          fd.append("body_level", up.body_level); fd.append("body_motion", up.body_motion);
+          if (up.face_area) fd.append("face_area", JSON.stringify(up.face_area));
           await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
         }) }, "Upload"))),
       list,
@@ -472,8 +514,10 @@ const TABS = {
     const draw = async () => {
       const items = await api("/api/avatars");
       list.replaceChildren(...items.map((a) => {
-        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple" };
-        const isAi = m.body_style.startsWith("ai_");
+        const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1 };
+        const isAi = m.body_style.startsWith("ai");
+        const cardField = (label, control, help, note) => h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, label), control,
+          help ? h("div", { class: "help" }, help) : null, note || null);
         const bodyBusy = a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering");
         const [pill, pillText] = a.idle_status === "error" ? ["bad", "idle failed"]
           : a.idle_status !== "ready" ? ["warn", "rendering idle..."]
@@ -485,11 +529,8 @@ const TABS = {
             h("span", { class: "pill " + pill }, pillText)),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)")), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1))),
-          h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Body movement"), select(m, "body_style", STYLES),
+          ...bodyFields(m, STYLES, cardField, null,
             av.engine === "flashhead" && av.flashhead?.full_frame === false ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
-          m.body_style === "simple" || m.body_style === "ai_warp"
-            ? h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Movement strength"), range(m, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1)))
-            : null,
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
