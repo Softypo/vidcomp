@@ -29,12 +29,13 @@ PROMPTS = {
     "sway": ("The person is alive and relaxed: breathing visibly, the body sways gently, the shoulders move, the "
              "arms and hands make small natural movements, the clothes and hair move slightly. The head stays in "
              "place facing the camera. Static camera on a tripod, the background is still, no zoom, no cuts."),
-    "cross_arms": ("The person slowly crosses their arms over their chest, holds them crossed for a moment, then "
-                   "lowers them back to where they were. Only the arms and hands move; the head and face stay "
-                   "completely still, looking at the camera. Static camera on a tripod, the background is still."),
+    "gesture": ("A small relaxed hand gesture: one hand lifts a few centimetres, opens and turns slightly, then "
+                "lowers back to where it was. The other hand stays where it is. The chest breathes calmly. "
+                "Static camera on a tripod, the background is still."),
     # what the model is steered away from when the prompt strength (CFG) is above 1
     "negative": ("The camera moves, zooms or pans, the whole picture shifts, a scene change or cut, new objects "
-                 "appear, the person picks something up, the head turns, tilts or moves, worst quality, "
+                 "appear, the person picks something up, the head turns, tilts or moves, the hands touch the face "
+                 "or hair, the arms are raised above the shoulders, waving, the person turns away, worst quality, "
                  "inconsistent motion, blurry, jittery, distorted"),
 }
 

@@ -150,7 +150,8 @@ BODY_STYLES = ("off", "simple", "ai_warp", "ai")
 AI_LEVELS = {1: "ai_calm", 2: "ai_lively"}
 _OLD_AI = {"ai_calm": 1, "ai_lively": 2}     # styles of their own before the slider
 # the "ai" style's Motion: a description in engines/motion/prompts.safetensors
-AI_PROMPTS = {"breathe": "Breathing", "cross_arms": "Cross arms"}
+# (an avatar set to the earlier "cross_arms" falls back to breathing)
+AI_PROMPTS = {"breathe": "Breathing", "gesture": "Hand gesture"}
 AI_CFGS = (1, 2, 3)     # prompt strength (CFG) of both AI styles
 MOTION_PY = paths.engine_python("motion")
 MOTION_CKPT = os.path.join(paths.ENGINES, "motion", "checkpoints", "ltxv-2b-0.9.8-distilled.safetensors")

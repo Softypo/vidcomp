@@ -208,14 +208,15 @@ takes over. For an amount you can set precisely, use *AI over simple* and its st
 the movement and the AI only redraws it. Moving the slider makes the AI movement again. Avatars made with the
 earlier *AI calm* and *AI lively* styles show as *AI* at *Calm* and *Lively*, and keep their loops.
 
-*AI* also has a **Motion** choice: *Breathing* (the default) or *Cross arms*, where the arms should cross over the
-chest and uncross while the head stays still. *Cross arms* is experimental: in tests the AI often did something
-else with the hands (brought them to the face, raised the arms over the head), and arm movement in front of the
-face area is cut off, because the talking face is pinned there. It needs the arms in the picture, below the face
-area, and *Lively*; try **New take** and a higher prompt strength.
+*AI* also has a **Motion** choice: *Breathing* (the default) or *Hand gesture*, where one hand lifts a little,
+turns and goes back, as when talking. It needs the hands in the picture, below the face area, and *Lively*. With
+the arms hanging down, use prompt strength 2: at 1 the AI tended to wave or touch the face in tests, and a hand in
+front of the face area is cut off, because the talking face is pinned there. With crossed arms it worked at 1. If
+a take still goes wrong, try **New take**. (Avatars set to the earlier *Cross arms* motion go back to *Breathing*.)
 
 Both AI styles have a **Prompt strength (CFG)** slider: 1 (the default), 2 or 3. Above 1 the AI follows the motion
-description more closely and is steered away from camera moves, new objects and head movement. It lowers the odds
+description more closely and is steered away from camera moves, new objects, head movement, hands touching the
+face and raised arms. It lowers the odds
 of an unwanted action but does not rule it out; in tests, CFG 2 cut a Lively take's movement by about a quarter,
 and the AI still invented an action. It runs the model twice per step: on an RTX 3060 a Lively loop took 5 to 10
 minutes at CFG 2 instead of 2 to 3. Changing it makes the AI movement again.

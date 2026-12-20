@@ -195,9 +195,10 @@ const AI_LEVELS = { 1: "Calm", 2: "Lively" };
 const AI_LEVEL_HELP = "Calm: a 5-second loop, gentle breathing; on some pictures almost still. Lively: 10 seconds, more " +
   "movement, but the AI may invent an action (a hand picks something up); then try New take. Changing it makes the AI movement again.";
 const STRENGTH_HELP = "How far the body moves: 0.2 = barely, 1 = natural, 2 = a lot.";
-const AI_PROMPTS = [["breathe", "Breathing"], ["cross_arms", "Cross arms"]];
-const AI_PROMPT_HELP = "What the AI is asked to do. Cross arms: the arms cross over the chest and uncross again, the head " +
-  "stays still; it needs the arms in the picture and outside the face area, and works best with Lively (more time).";
+const AI_PROMPTS = [["breathe", "Breathing"], ["gesture", "Hand gesture"]];
+const AI_PROMPT_HELP = "What the AI is asked to do. Hand gesture: one hand lifts a little, turns and goes back, as when " +
+  "talking; it needs the hands in the picture, below the face area, and Lively (more time). With the arms hanging " +
+  "down, use CFG 2: at 1 the AI tends to wave or touch the face.";
 const AI_CFG = { 1: "1 (free)", 2: "2", 3: "3 (strict)" };
 const AI_CFG_HELP = "How closely the AI follows the motion description, and avoids camera moves, new objects and head " +
   "movement. 1 gives it the most freedom; 2 and 3 run the model twice per step, so they take longer. It lowers the odds " +

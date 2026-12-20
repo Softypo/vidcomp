@@ -19,7 +19,7 @@ JOB.json:
   strength  warp strength for ai_warp (1 = as the simple warp, x2 inside)
   seed      the random seed (another seed: another take)
   prompt    optional: another motion description from prompts.safetensors
-            (for ai_calm / ai_lively; "cross_arms": the arms cross and uncross)
+            (for ai_calm / ai_lively; "gesture": a small hand gesture)
   cfg       prompt strength (classifier-free guidance), 1 to 3: above 1 the
             model follows the description more closely and is steered away
             from the "negative" one (camera moves, new objects, the head
