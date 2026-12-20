@@ -6,6 +6,8 @@ server:
   host: 0.0.0.0          # 0.0.0.0 = reachable from phones/tablets on your network
   port: 8900
   open_browser: true
+  https: false           # start.bat asks each time; this is the default for --no-prompt starts
+  local_port: 0          # https mode: plain http for this computer only, on this port (0 = port + 1)
 
 ui:
   theme: dark            # dark | light | midnight | forest | rose | sand | system (follows Windows' light/dark mode)
@@ -15,6 +17,7 @@ auth:
   username: admin
   password: ""           # set by the installer; required for other devices
   trust_localhost: true  # no login needed on this computer
+  guest_talk: true       # other devices can use the talk page without signing in (settings still need it)
 
 llm:
   active: LM Studio

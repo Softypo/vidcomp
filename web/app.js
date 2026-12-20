@@ -789,8 +789,17 @@ function renderButtons() {
   $("videoBtn").title = state.video ? "Video on (click for voice only: faster)" : "Voice only (click to turn the video back on)";
 }
 
+function showAccess(access) {
+  // a guest (another device, not signed in) can talk; the settings ask for the sign-in
+  const link = $("settingsLink");
+  const guest = access === "guest";
+  link.classList.toggle("locked", guest);
+  link.querySelector("button").title = guest ? "Settings (sign-in required)" : "Settings";
+}
+
 async function init() {
   const d = await api("/api/bootstrap");
+  showAccess(d.access);
   applyUi(d.ui);
   state.characters = d.characters;
   state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));

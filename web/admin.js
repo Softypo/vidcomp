@@ -838,11 +838,12 @@ const TABS = {
     const pw = { p: "" };
     main.replaceChildren(
       h("h1", {}, "Security"),
-      h("p", { class: "lead" }, "Other devices on your network (phone, tablet, laptop) can open vidcomp after signing in. This computer never needs to sign in unless you turn that off."),
+      h("p", { class: "lead" }, "Other devices on your network (phone, tablet, laptop) can open vidcomp. The settings always ask them to sign in; the talk page too, unless you allow it below. This computer never needs to sign in unless you turn that off."),
       h("div", { class: "card" }, h("div", { class: "form" },
         field("Username", text(A, "username")),
         field("New password", h("input", { type: "password", placeholder: "leave empty to keep the current one", oninput: (e) => { pw.p = e.target.value; } })),
-        h("div", { class: "field" }, h("label", {}, "This computer"), checkbox(A, "trust_localhost", "No sign-in needed on this computer"))),
+        h("div", { class: "field" }, h("label", {}, "This computer"), checkbox(A, "trust_localhost", "No sign-in needed on this computer")),
+        h("div", { class: "field" }, h("label", {}, "Other devices"), checkbox(A, "guest_talk", "Talk page without signing in (settings still need it)"))),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           if (pw.p) { if (pw.p.length < 6) throw new Error("use at least 6 characters"); A.password = pw.p; }
           await saveSettings();
@@ -852,7 +853,7 @@ const TABS = {
         field("Listen on", select(V, "host", [["0.0.0.0", "All networks (other devices can connect)"], ["127.0.0.1", "This computer only"]])),
         field("Port", text(V, "port", { type: "number" })),
         h("div", { class: "field" }, h("label", {}, "Start-up"), checkbox(V, "open_browser", "Open the browser when vidcomp starts"))),
-        h("p", { class: "muted small" }, "Network changes apply after restarting vidcomp. Phones and other devices can type but need https for the microphone."),
+        h("p", { class: "muted small" }, "Network changes apply after restarting vidcomp. Phones and other devices need https for the microphone and camera: start.bat asks whether to start in http or https mode. In https mode they show a certificate warning the first time; to remove it, install the certificate from /ca.crt on the device (see the README)."),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => saveSettings()) }, "Save"))));
   },
 };

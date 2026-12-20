@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -27,7 +28,8 @@ from .tts.omnivoice_tts import PROC as OMNI_PROC
 app = FastAPI(title="vidcomp", version=__version__, docs_url=None, redoc_url=None)
 
 # ---------------------------------------------------------------------------
-# auth: a signed cookie; requests from this computer are trusted by default
+# auth: a signed cookie; requests from this computer are trusted by default. Other devices
+# may use the talk page without signing in (auth.guest_talk); settings need the sign-in
 
 _SECRET_FILE = os.path.join(paths.DATA, "secret.key")
 if not os.path.exists(_SECRET_FILE):
@@ -36,7 +38,10 @@ if not os.path.exists(_SECRET_FILE):
 with open(_SECRET_FILE) as f:
     _SECRET = f.read().strip().encode()
 
-PUBLIC = ("/login", "/static/", "/favicon.ico")
+PUBLIC = ("/login", "/static/", "/favicon.ico", "/ca.crt")
+# what a guest (another device, not signed in) may use: the talk page and what it needs
+_GUEST = re.compile(r"^(/|/data/(turns|avatars)/.*|/api/bootstrap|/api/turn|/api/turn/[\w-]+/(events|cancel)"
+                    r"|/api/history|/api/history/clear)$")
 
 
 def _token(user: str, pw: str) -> str:
@@ -48,14 +53,25 @@ def _is_local(request: Request) -> bool:
     return host in ("127.0.0.1", "::1", "localhost")
 
 
+def _access(request: Request) -> str:
+    """local (this computer, trusted), user (signed in), guest or none."""
+    a = config.section("auth", default={}) or {}
+    if a.get("trust_localhost", True) and _is_local(request):
+        return "local"
+    want = _token(a.get("username", "admin"), a.get("password", ""))
+    if a.get("password") and hmac.compare_digest(request.cookies.get("vc_session", ""), want):
+        return "user"
+    return "guest" if a.get("guest_talk", True) else "none"
+
+
 @app.middleware("http")
 async def auth_mw(request: Request, call_next):
     path = request.url.path
-    a = config.section("auth", default={}) or {}
-    if path.startswith(PUBLIC) or (a.get("trust_localhost", True) and _is_local(request)):
+    if path.startswith(PUBLIC):
         return await call_next(request)
-    want = _token(a.get("username", "admin"), a.get("password", ""))
-    if a.get("password") and hmac.compare_digest(request.cookies.get("vc_session", ""), want):
+    access = _access(request)
+    request.state.access = access
+    if access in ("local", "user") or (access == "guest" and _GUEST.match(path)):
         return await call_next(request)
     if path.startswith("/api/") or path.startswith("/data/"):
         return JSONResponse({"error": "login required"}, status_code=401)
@@ -68,7 +84,7 @@ def login_page():
 
 
 @app.post("/login")
-async def login(username: str = Form(""), password: str = Form(""), next: str = Form("/")):
+async def login(request: Request, username: str = Form(""), password: str = Form(""), next: str = Form("/")):
     a = config.section("auth", default={}) or {}
     if not a.get("password"):
         return RedirectResponse("/login?error=nopassword", status_code=303)
@@ -80,7 +96,7 @@ async def login(username: str = Form(""), password: str = Form(""), next: str = 
     dest = next if next.startswith("/") and not next.startswith("//") else "/"
     resp = RedirectResponse(dest, status_code=303)
     resp.set_cookie("vc_session", _token(a.get("username", "admin"), a["password"]),
-                    max_age=60 * 60 * 24 * 90, httponly=True, samesite="lax")
+                    max_age=60 * 60 * 24 * 90, httponly=True, samesite="lax", secure=request.url.scheme == "https")
     return resp
 
 
@@ -109,6 +125,16 @@ def admin():
     return FileResponse(os.path.join(paths.WEB, "admin.html"))
 
 
+@app.get("/ca.crt")
+def ca_certificate():
+    """The certificate authority of vidcomp's https certificate: installing it on a
+    device removes the browser's warning (public: a device needs it before signing in)."""
+    from . import tls
+    if not os.path.isfile(tls.CA_CRT):
+        raise HTTPException(404, "vidcomp has not been started in https mode yet")
+    return FileResponse(tls.CA_CRT, media_type="application/x-x509-ca-cert", filename="vidcomp-ca.crt")
+
+
 @app.get("/favicon.ico")
 def favicon():
     return FileResponse(os.path.join(paths.WEB, "favicon.svg"), media_type="image/svg+xml")
@@ -119,9 +145,10 @@ def favicon():
 
 
 @app.get("/api/bootstrap")
-def bootstrap():
+def bootstrap(request: Request):
     return {"version": __version__, "characters": characters.all(), "avatars": avatars.list_all(),
-            "avatar": avatars.status(), "ui": config.section("ui", default={}) or {}}
+            "avatar": avatars.status(), "ui": config.section("ui", default={}) or {},
+            "access": getattr(request.state, "access", "local")}
 
 
 def _upload_name(f: UploadFile) -> str:

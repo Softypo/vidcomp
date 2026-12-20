@@ -288,13 +288,32 @@ pauses briefly between clips; DITTO or a smaller FlashHead size avoids that.
 ### Other devices
 
 Phones, tablets and other PCs on the same network can open the address shown in the console (for example
-`http://192.168.1.20:8900`) and sign in with the password shown at the end of the installation. The password
-is also in `data\config.yaml`, and you can change it in *Settings > Security*. On first start, Windows may ask
-whether to allow vidcomp through the firewall. Allow it for private networks if you want other devices to
-connect.
+`http://192.168.1.20:8900`) and use the talk page right away, without signing in. The settings (the gear
+button, or `/admin`) ask for the sign-in: the password is shown at the end of the installation, is also in
+`data\config.yaml`, and can be changed in *Settings > Security*. To require the sign-in for the talk page too,
+turn off *Settings > Security > Other devices*. On first start, Windows may ask whether to allow vidcomp
+through the firewall. Allow it for private networks if you want other devices to connect.
 
-Browsers only allow the microphone on `localhost` or HTTPS. On other devices you can type, but talking only
-works on the PC running vidcomp.
+**http or https.** `start.bat` asks how to start (http if you do not answer within 20 seconds;
+`start.bat --http` or `start.bat --https` skips the question). Browsers only allow the microphone and camera on
+`localhost` or over https:
+- **http:** other devices can type, but talking only works on the PC running vidcomp.
+- **https:** other devices can talk too, at `https://192.168.1.20:8900`. vidcomp makes its own certificate
+  (in `data\tls\`) and renews it when the PC's network address changes. The PC itself keeps using plain
+  `http://localhost:8901`, which the browser opens on start, so it shows no warning there.
+
+Each device warns about the certificate the first time ("not private" / "not secure"). You can continue past
+the warning (*Advanced > Continue*). To remove the warning for good, install vidcomp's certificate on the device
+once: open `https://192.168.1.20:8900/ca.crt` on it, then:
+- **Android:** *Settings > Security > More security settings > Install from device storage > CA certificate*,
+  then choose the downloaded `vidcomp-ca.crt` (the menu names vary by phone).
+- **iPhone / iPad:** open the link in Safari and allow the download. Install it under *Settings > Profile
+  Downloaded*, then turn it on under *Settings > General > About > Certificate Trust Settings*.
+- **Windows:** double-click `vidcomp-ca.crt`, then *Install Certificate > Current User > Place all certificates in
+  the following store > Trusted Root Certification Authorities*.
+
+Only install it on your own devices. It lets them trust any certificate made with the key in `data\tls\`, so
+keep that folder private.
 
 ## Files
 
