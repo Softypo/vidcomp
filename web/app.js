@@ -126,7 +126,9 @@ const player = {
 // --------------------------------------------------------------- avatar view
 
 function currentAvatar() {
-  return state.avatars[state.character?.avatar] || Object.values(state.avatars)[0];
+  // before a character is chosen (the picker is open): the face of the one used last time
+  const c = state.character || state.characters?.find((x) => x.id === localStorage.getItem("vc_character"));
+  return state.avatars[c?.avatar] || Object.values(state.avatars)[0];
 }
 
 function showAvatar() {
@@ -836,6 +838,7 @@ function refreshCharacters(list) {
   state.character = null;
   $("msgs").innerHTML = "";
   fillCharacterList();
+  showAvatar();
   openPicker();
 }
 
