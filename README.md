@@ -191,7 +191,8 @@ resolution. It costs about 60 ms per frame on an RTX 3060 and much less on faste
 **Body movement.** Pictures that show more than the face (half or full body) can breathe: after the idle loop,
 vidcomp makes a loop of the whole picture with the body moving. The renderer's videos play on top of it, cut out
 around the head with a soft edge; the area under them never moves, so the two always line up. Choose a style when
-you upload an avatar, or later on its card in Settings > Avatars:
+you upload an avatar, or later on its card in Settings > Avatars (under the card's *Settings*, which unfolds its
+options; the arrows next to the name change the order of the cards):
 
 | Style | What it does | Made in |
 |---|---|---|

@@ -330,6 +330,12 @@ async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_m
             pass
 
 
+@app.post("/api/avatars/order")
+async def order_avatars(request: Request):
+    avatars.reorder([str(i) for i in (await request.json()).get("ids") or []])
+    return avatars.list_all()
+
+
 @app.post("/api/avatars/preview-area")
 async def preview_avatar_area(image: UploadFile = File(...)):
     """For drawing the face area of a picture before uploading it."""

@@ -536,9 +536,17 @@ const TABS = {
     }
     drawRenderer();
 
+    // the cards are drawn again every few seconds while something renders: an open Settings section stays open
+    const openCards = new Set();
     const draw = async () => {
       const items = await api("/api/avatars");
-      list.replaceChildren(...items.map((a) => {
+      const move = async (i, by) => {
+        const ids = items.map((x) => x.id);
+        [ids[i], ids[i + by]] = [ids[i + by], ids[i]];
+        await api("/api/avatars/order", { json: { ids } });
+        draw();
+      };
+      list.replaceChildren(...items.map((a, i) => {
         const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1,
           body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1 };
         const isAi = m.body_style.startsWith("ai");
@@ -550,10 +558,9 @@ const TABS = {
           : a.idle_status !== "ready" ? ["warn", "rendering idle..."]
           : bodyBusy ? ["warn", "adding body movement..."]
           : a.body_status === "error" ? ["bad", "body movement failed"] : ["ok", "ready"];
-        return h("div", { class: "card avatar-card" },
-          a.idle_url ? h("video", { src: a.idle_url, muted: true, loop: true, autoplay: true, playsinline: true, poster: a.image_url }) : h("img", { src: a.image_url }),
-          h("div", { class: "row", style: "margin-top:10px" }, h("strong", { class: "grow" }, a.name),
-            h("span", { class: "pill " + pill }, pillText)),
+        const settings = h("details", { class: "avatar-settings", open: openCards.has(a.id),
+          ontoggle: (e) => { if (e.target.open) openCards.add(a.id); else openCards.delete(a.id); } },
+          h("summary", {}, "Settings"),
           h("div", { class: "field", style: "margin-top:8px" }, h("label", {}, "Name"), text(m, "name")),
           cardField("Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)"), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)),
             "How much the head moves while idle: 0 = still, 1 = natural, 2 = lively. Only used by DITTO."),
@@ -568,6 +575,15 @@ const TABS = {
             isAi && motionOk ? h("button", { title: "Make the AI body movement again with another random take",
               onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: { ...m, new_take: true } }); toast("Making a new take..."); draw(); }) }, "New take") : null,
             h("button", { class: "danger", onclick: async () => { if (confirm(`Delete ${a.name}?`)) { await api(`/api/avatars/${a.id}`, { method: "DELETE" }); draw(); } } }, "Delete")));
+        return h("div", { class: "card avatar-card" },
+          a.idle_url ? h("video", { src: a.idle_url, muted: true, loop: true, autoplay: true, playsinline: true, poster: a.image_url }) : h("img", { src: a.image_url }),
+          h("div", { class: "row", style: "margin-top:10px" },
+            h("div", { class: "order across" },
+              h("button", { class: "icon small", title: "Move earlier", disabled: i === 0, onclick: () => move(i, -1) }, "\u25c0"),
+              h("button", { class: "icon small", title: "Move later", disabled: i === items.length - 1, onclick: () => move(i, 1) }, "\u25b6")),
+            h("strong", { class: "grow" }, a.name),
+            h("span", { class: "pill " + pill }, pillText)),
+          settings);
       }));
       return items.some((a) => (a.idle_status !== "ready" && a.idle_status !== "error") ||
         (a.idle_status === "ready" && (a.body_status === "pending" || a.body_status === "rendering")));

@@ -468,6 +468,7 @@ def get(aid: str) -> dict | None:
             "body_style_used": _style_used(m),
             "face_area": face_area(m),
             "created": m.get("created", 0),
+            "order": m.get("order"),          # the place in the list (Settings > Avatars); None: after the others
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
             "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending",
@@ -484,7 +485,20 @@ def list_all() -> list[dict]:
         a = get(aid)
         if a:
             out.append(a)
-    return sorted(out, key=lambda a: a["created"])
+    # in the order set in Settings > Avatars; avatars without a place (new ones) after those, oldest first
+    return sorted(out, key=lambda a: (a["order"] is None, a["order"] or 0, a["created"]))
+
+
+def reorder(ids: list[str]):
+    """Put the avatars in this order (the others keep theirs, after these)."""
+    known = [a["id"] for a in list_all()]
+    ids = [i for i in ids if i in known]
+    rest = [i for i in known if i not in ids]
+    for n, aid in enumerate(ids + rest):
+        m = _meta(aid)
+        if m.get("order") != n:
+            m["order"] = n
+            _save_meta(aid, m)
 
 
 def _prepare_image(src: str, dst: str):
