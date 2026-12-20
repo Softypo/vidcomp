@@ -1,5 +1,7 @@
 """Characters: a face (avatar), a voice (TTS engine + voice), a personality
-and a language model, chosen together in the talk page."""
+and a language model, chosen together in the talk page. They are listed in
+the order of characters.json (Settings > Characters can change it). A private
+character is only listed on this computer and after signing in."""
 from __future__ import annotations
 
 import json
@@ -28,8 +30,9 @@ DEFAULTS = [
 # speed: 0.7-1.4 (None = the global speed); pitch: semitones, -6..6 (None = natural)
 # proactive_seconds: speak up after this long without a word from the user (0 = never)
 # proactive_max: at most this many times in a row while the user stays silent
+# private: only for this computer and signed-in users (other devices do not see it)
 FIELDS = ("name", "avatar", "tts_engine", "voice", "llm", "personality", "speed", "pitch",
-          "proactive_seconds", "proactive_max")
+          "proactive_seconds", "proactive_max", "private")
 
 
 def _load() -> list:
@@ -49,6 +52,27 @@ def _save(items):
 def all() -> list:  # noqa: A001
     with _lock:
         return _load()
+
+
+def visible(full: bool) -> list:
+    """The characters to list: all of them, or (full=False: a guest) the ones not private."""
+    items = all()
+    return items if full else [c for c in items if not c.get("private")]
+
+
+def find(cid: str, full: bool) -> dict | None:
+    """The character with this id if it may be used (no fallback to another one)."""
+    return next((c for c in visible(full) if c["id"] == cid), None)
+
+
+def reorder(ids: list[str]) -> list:
+    """Put the characters in this order (ids not given keep their place after the given ones)."""
+    with _lock:
+        items = _load()
+        pos = {cid: i for i, cid in enumerate(ids)}
+        items.sort(key=lambda c: pos.get(c["id"], len(pos)))
+        _save(items)
+        return items
 
 
 def get(cid: str) -> dict:
@@ -73,6 +97,8 @@ def save(data: dict) -> dict:
 
 def _clean(key: str, v):
     """Numbers come from the browser's form controls, sometimes as text."""
+    if key == "private":
+        return bool(v)
     try:
         if key in ("speed", "pitch"):
             if v is None or v == "":

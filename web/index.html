@@ -11,7 +11,7 @@
 <body class="talk">
   <div class="topbar">
     <span class="brand">vidcomp</span>
-    <select id="character" title="Character"></select>
+    <button id="characterBtn" class="charbtn" title="Choose a character"><img alt=""><span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></button>
     <span class="grow"></span>
     <button class="icon" id="pipBtn" title="Pop out: keep the avatar on top of other windows"></button>
     <button class="icon" id="videoBtn" title="Video on/off (audio only is faster)"></button>
@@ -53,6 +53,13 @@
   <input type="file" id="fileInput" multiple hidden accept="image/*,.txt,.md,.csv,.json,.yaml,.yml,.log,.xml,.html,.py,.js,.ts,.c,.cpp,.cs,.java,.go,.rs,.sql,.ini,.toml">
   <div class="dropzone hidden" id="dropzone"><div>Drop pictures or text files to share them</div></div>
   <div class="hint" id="hint"></div>
+
+  <div class="picker hidden" id="picker" role="dialog" aria-label="Choose a character">
+    <div class="picker-box">
+      <header><strong class="grow">Who do you want to talk to?</strong><button class="icon hidden" id="pickerClose" title="Close (Esc)">&times;</button></header>
+      <div class="picker-grid" id="pickerGrid"></div>
+    </div>
+  </div>
 
   <aside class="drawer" id="drawer">
     <header>

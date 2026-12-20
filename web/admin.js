@@ -371,19 +371,29 @@ const TABS = {
     const list = h("div");
     main.replaceChildren(
       h("h1", {}, "Characters"),
-      h("p", { class: "lead" }, "A character combines a face, a voice, a personality and a language model. Pick one on the talk page."),
+      h("p", { class: "lead" }, "A character combines a face, a voice, a personality and a language model. The talk page opens with a menu of them, in this order (change it with the arrows). Private characters are only listed on this computer and after signing in."),
       list,
       h("button", { class: "primary", onclick: () => edit({ id: "", name: "New character", avatar: avatars[0]?.id || "default", tts_engine: "edge_tts", voice: "", llm: "", personality: "" }) }, "+ New character"));
 
-    for (const c of chars) {
+    const move = async (i, by) => {
+      const ids = chars.map((x) => x.id);
+      [ids[i], ids[i + by]] = [ids[i + by], ids[i]];
+      await api("/api/characters/order", { json: { ids } });
+      TABS.characters();
+    };
+    chars.forEach((c, i) => {
       const av = avatars.find((a) => a.id === c.avatar);
       const eng = ENGINES.find((e) => e.name === c.tts_engine);
       list.append(h("div", { class: "card row" },
+        h("div", { class: "order" },
+          h("button", { class: "icon small", title: "Move up", disabled: i === 0, onclick: () => move(i, -1) }, "\u25b2"),
+          h("button", { class: "icon small", title: "Move down", disabled: i === chars.length - 1, onclick: () => move(i, 1) }, "\u25bc")),
         av ? h("img", { src: av.image_url, style: "width:56px;height:56px;border-radius:8px;object-fit:cover" }) : null,
-        h("div", { class: "grow" }, h("h3", {}, c.name), h("div", { class: "muted small" }, [eng ? eng.label : c.tts_engine, c.voice || "default voice",
+        h("div", { class: "grow" }, h("h3", {}, c.name, c.private ? h("span", { class: "pill", style: "margin-left:8px;font-weight:400", title: "Only listed on this computer and after signing in" }, "private") : null),
+          h("div", { class: "muted small" }, [eng ? eng.label : c.tts_engine, c.voice || "default voice",
           c.pitch ? fmtPitch(c.pitch) : null, c.llm || "default model", c.proactive_seconds > 0 ? `speaks up after ${fmtSecs(c.proactive_seconds)}` : null].filter(Boolean).join(" \u00b7 "))),
         h("button", { onclick: () => edit(c) }, "Edit")));
-    }
+    });
 
     async function edit(c) {
       c = JSON.parse(JSON.stringify(c));
@@ -409,6 +419,8 @@ const TABS = {
           h("div", { class: "form" },
             field("Name", text(c, "name")),
             field("Language model", select(c, "llm", [["", `Default (${S.llm.active})`], ...presets.map((p) => [p, p])])),
+            field("Who can pick it", checkbox(c, "private", "Private"),
+              "A private character is only listed on this computer and for signed-in users. Other devices that use the talk page without signing in do not see it."),
             h("div", { class: "field full" }, h("label", {}, "Face"), avatarSel, h("div", { class: "help" }, h("a", { href: "#avatars" }, "Add or manage avatars"))),
             field("Voice engine", select(c, "tts_engine", ENGINES.map((e) => [e.name, e.label + (e.available ? "" : " (needs setup)")]), () => { c.voice = ""; drawVoice(); })),
             voiceSlot,

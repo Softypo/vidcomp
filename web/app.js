@@ -292,6 +292,7 @@ function interrupt() {
 }
 
 async function sendTurn({ text = "", blob = null, proactive = 0 }) {
+  if (!state.character) { openPicker(); return; }
   interrupt();
   if (proactive) quiet.streak++;
   else quiet.streak = 0;
@@ -453,13 +454,14 @@ function setupMic() {
 // Space (hold to talk) and Esc (interrupt), in the page or the floating window
 function bindKeys(doc) {
   const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(doc.activeElement?.tagName);
+  const picking = () => !$("picker").classList.contains("hidden");
   doc.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") return interrupt();
-    if (e.code !== "Space" || e.repeat || typing()) return;
+    if (e.key === "Escape") return picking() ? closePicker() : interrupt();
+    if (e.code !== "Space" || e.repeat || typing() || picking() || !state.character) return;
     e.preventDefault(); micStart();
   });
   doc.addEventListener("keyup", (e) => {
-    if (e.code !== "Space" || typing()) return;
+    if (e.code !== "Space" || typing() || picking()) return;
     e.preventDefault(); micStop();
   });
 }
@@ -756,27 +758,91 @@ async function loadHistory() {
   } catch (e) { /* first run */ }
 }
 
+// ------------------------------------------------------------ characters
+// The page opens with a picker of the characters this device may use (the
+// server leaves out private ones for other devices that have not signed in),
+// in the order set in Settings > Characters. The button in the top bar opens it again.
+
+function charImage(c) {
+  return (state.avatars[c.avatar] || Object.values(state.avatars)[0])?.image_url || "";
+}
+
 function fillCharacterList() {
-  $("character").innerHTML = state.characters.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
-  if (state.character) $("character").value = state.character.id;
+  const b = $("characterBtn"), c = state.character;
+  b.querySelector("span").textContent = c ? c.name : "Choose a character";
+  const img = b.querySelector("img"), src = c ? charImage(c) : "";
+  if (src) { if (img.getAttribute("src") !== src) img.src = src; } else img.removeAttribute("src");
+  if (!$("picker").classList.contains("hidden")) renderPicker();
+}
+
+function renderPicker() {
+  const grid = $("pickerGrid");
+  const last = state.character?.id || localStorage.getItem("vc_character");
+  $("pickerClose").classList.toggle("hidden", !state.character);
+  if (!state.characters.length) {
+    grid.innerHTML = '<div class="picker-empty">No characters are available on this device. ' +
+      '<a href="/login?next=/">Sign in</a> to see all of them.</div>';
+    return;
+  }
+  grid.replaceChildren(...state.characters.map((c) => {
+    const card = document.createElement("button");
+    card.className = "picker-card" + (c.id === last ? " current" : "");
+    card.dataset.id = c.id;
+    const img = document.createElement("img");
+    img.alt = ""; img.loading = "lazy";
+    const src = charImage(c);
+    if (src) img.src = src;
+    const name = document.createElement("div");
+    name.className = "name"; name.textContent = c.name;
+    card.append(img, name);
+    const tags = [c.id === state.character?.id ? "talking now" : c.id === last ? "last time" : "", c.private ? "private" : ""].filter(Boolean);
+    if (tags.length) {
+      const tag = document.createElement("div");
+      tag.className = "tag"; tag.textContent = tags.join(" \u00b7 ");
+      card.append(tag);
+    }
+    card.onclick = () => {
+      if (c.id !== state.character?.id) selectCharacter(c.id);
+      $("picker").classList.add("hidden");
+    };
+    return card;
+  }));
+}
+
+function openPicker() {
+  $("picker").classList.remove("hidden");
+  renderPicker();
+  ($("pickerGrid").querySelector(".current") || $("pickerGrid").querySelector(".picker-card"))?.focus();
+}
+
+function closePicker() {
+  if (state.character) $("picker").classList.add("hidden");     // there is nothing to go back to before the first pick
 }
 
 function refreshCharacters(list) {
-  // settings edited on the admin page (names, speak-up timing...) apply without a reload
-  if (!list?.length || !state.character) return;
-  const names = (l) => l.map((c) => c.id + "\u0000" + c.name).join("\u0001");
-  const relist = names(list) !== names(state.characters);
+  // settings edited on the admin page (names, order, private...) apply without a reload
+  if (!list) return;
+  const sig = (l) => l.map((c) => [c.id, c.name, c.avatar, c.private ? 1 : 0].join("\u0000")).join("\u0001");
+  const changed = sig(list) !== sig(state.characters);
   state.characters = list;
-  const cur = list.find((c) => c.id === state.character.id);
-  if (cur) state.character = cur;
-  if (relist) fillCharacterList();
-  if (!cur) selectCharacter(list[0].id);
+  const cur = state.character && list.find((c) => c.id === state.character.id);
+  if (cur || !state.character) {
+    if (cur) state.character = cur;
+    if (changed) fillCharacterList();
+    return;
+  }
+  // the current one is gone (deleted, or made private and this device may not use it): choose again
+  interrupt();
+  state.character = null;
+  $("msgs").innerHTML = "";
+  fillCharacterList();
+  openPicker();
 }
 
 function selectCharacter(id) {
   state.character = state.characters.find((c) => c.id === id) || state.characters[0];
   localStorage.setItem("vc_character", state.character.id);
-  $("character").value = state.character.id;
+  fillCharacterList();
   interrupt();
   quiet.streak = 0; quiet.reset();
   showAvatar();
@@ -803,10 +869,12 @@ async function init() {
   applyUi(d.ui);
   state.characters = d.characters;
   state.avatars = Object.fromEntries(d.avatars.map((a) => [a.id, a]));
-  const sel = $("character");
-  fillCharacterList();
-  sel.onchange = () => selectCharacter(sel.value);
-  selectCharacter(localStorage.getItem("vc_character") || d.characters[0]?.id);
+  $("characterBtn").onclick = openPicker;
+  $("pickerClose").onclick = closePicker;
+  $("picker").onclick = (e) => { if (e.target === $("picker")) closePicker(); };
+  // with a single character there is nothing to choose
+  if (d.characters.length === 1) selectCharacter(d.characters[0].id);
+  else { fillCharacterList(); showAvatar(); openPicker(); }
   renderButtons();
 
   $("muteBtn").onclick = () => { state.muted = !state.muted; localStorage.setItem("vc_muted", state.muted ? "1" : "0"); player.setMuted(state.muted); renderButtons(); };

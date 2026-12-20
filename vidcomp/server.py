@@ -144,9 +144,28 @@ def favicon():
 # talking
 
 
+def _full(request: Request) -> bool:
+    """This computer or signed in: private characters too."""
+    return getattr(request.state, "access", "local") in ("local", "user")
+
+
+def _character(request: Request, cid: str) -> dict:
+    """The character to talk to; a guest only gets the ones not private."""
+    c = characters.find(cid, _full(request))
+    if c is None:
+        raise HTTPException(404, "no such character")
+    return c
+
+
 @app.get("/api/bootstrap")
 def bootstrap(request: Request):
-    return {"version": __version__, "characters": characters.all(), "avatars": avatars.list_all(),
+    full = _full(request)
+    chars = characters.visible(full)
+    avs = avatars.list_all()
+    if not full:      # a guest sees only the faces of the characters it can pick
+        used = {c.get("avatar") for c in chars}
+        avs = [a for a in avs if a["id"] in used]
+    return {"version": __version__, "characters": chars, "avatars": avs,
             "avatar": avatars.status(), "ui": config.section("ui", default={}) or {},
             "access": getattr(request.state, "access", "local")}
 
@@ -165,6 +184,7 @@ async def turn(request: Request, character: str = Form(""), text: str = Form("")
     """A message: typed text or a recording, plus pictures (screen, webcam,
     dropped images) and dropped text files. proactive > 0: no message; the user
     has been silent that many seconds and the character speaks up by itself."""
+    character = _character(request, character)["id"]     # a guest: not a private one
     images, files, kinds = images or [], files or [], image_kinds or []
     shared_imgs, docs = [], []
     for f in files:                       # dropped files: pictures go with the pictures
@@ -243,13 +263,13 @@ def turn_cancel(tid: str):
 
 
 @app.get("/api/history")
-def get_history(character: str):
-    return history.load(character)[-50:]
+def get_history(request: Request, character: str):
+    return history.load(_character(request, character)["id"])[-50:]
 
 
 @app.post("/api/history/clear")
-def clear_history(character: str = Form(...)):
-    history.clear(character)
+def clear_history(request: Request, character: str = Form(...)):
+    history.clear(_character(request, character)["id"])
     return {"ok": True}
 
 
@@ -265,6 +285,12 @@ def list_characters():
 @app.post("/api/characters")
 async def save_character(request: Request):
     return characters.save(await request.json())
+
+
+@app.post("/api/characters/order")
+async def order_characters(request: Request):
+    ids = (await request.json()).get("ids") or []
+    return characters.reorder([str(i) for i in ids])
 
 
 @app.delete("/api/characters/{cid}")

@@ -92,6 +92,11 @@ anything, and may use up the whole reply budget doing it. For conversation, leav
 Start vidcomp with the desktop shortcut. A console window opens (closing it stops vidcomp), and so does the
 browser at `http://localhost:8900`.
 
+- **Choose a character:** the page opens with a menu of the characters (with a single character it opens that
+  one). The button with the character's name in the top bar brings the menu back. Change the order under
+  *Settings > Characters* with the arrows. A character marked *Private* there is only listed on the PC running
+  vidcomp and for signed-in users: other devices that use the talk page without signing in do not see it, and
+  cannot talk to it or read its conversation.
 - **Talk:** hold the mic button or the Space bar and release to send. Click the mic once for hands-free
   recording, and click again to send. You can also type.
 - **Interrupt:** press Esc, or just start talking.
