@@ -25,6 +25,8 @@ JOB.json:
             from the "negative" one (camera moves, new objects, the head
             moves...); each step then runs the model twice
   out       the MP4 to write (24 fps, the picture's size)
+  tight     true: changed is a face area the user drew; the body moves right
+            outside it (an estimated area keeps a wider still band)
   raw       optional: an MKV that keeps the AI's own frames (lossless), before the head
             area is pinned (that last step depends on the renderer)
   reuse     true: take the frames from raw instead of making them again
@@ -158,6 +160,7 @@ def run(job):
     img = Image.open(job["image"]).convert("RGB")
     W, H = img.size
     changed = np.asarray(Image.open(job["changed"]).convert("L")) > 127
+    tight = bool(job.get("tight"))
     s = LONG_SIDE / max(W, H)
     w, h = max(32, round(W * s / 32) * 32), max(32, round(H * s / 32) * 32)
     im = img.resize((w, h), Image.LANCZOS)
@@ -172,7 +175,7 @@ def run(job):
         if style == "ai_warp":
             warp = [Image.fromarray(f) for f in body.warp_frames(im, changed, face_g,
                                                                   2.0 * float(job.get("strength", 1.0)),
-                                                                  frames_n - 1, body.motion_one_breath)] + [im]
+                                                                  frames_n - 1, body.motion_one_breath, tight)] + [im]
         cfg = max(1.0, min(3.0, float(job.get("cfg") or 1.0)))
         pipe = load_pipe((13 if frames_n > 121 else 10) + (3 if cfg > 1 else 0))   # guidance: twice the batch
         v = generate(pipe, im, style, warp, job.get("seed", 0), job.get("prompt"), cfg)
@@ -186,11 +189,11 @@ def run(job):
             except BaseException:
                 enc.abort()
                 raise
-    _, weight_g = body._masks(changed, (w, h))
+    _, weight_g = body._masks(changed, (w, h), tight)
     lock = np.sqrt(np.clip(1 - weight_g, 0, 1)).astype(np.float32)
     v = head_lock(list(v), np.asarray(im), lock)
     # full size: the picture where the renderer's videos show (and around them), the AI frames elsewhere
-    _, weight = body._masks(changed, (W, H))
+    _, weight = body._masks(changed, (W, H), tight)
     wt = weight[..., None]
     still = np.asarray(img, np.float32)
     enc = body.Encoder(job["out"], W, H, fps=24)

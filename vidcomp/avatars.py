@@ -245,8 +245,8 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
         t = 0
     st = _style_used(m)
     extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
-    if face_area(m):
-        extra += "|area" + ",".join(map(str, face_area(m)))
+    if face_area(m):    # "t": the body moves right outside a drawn area (it used to keep a wide still band)
+        extra += "|areat" + ",".join(map(str, face_area(m)))
     return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
 
 
@@ -733,8 +733,8 @@ def _ai_sig(aid: str, m: dict, style: str) -> str:
     """What the AI frames depend on: not the renderer. The calm and lively styles start from the picture
     alone; the warp style is also guided by the simple warp, so by its strength and the face area drawn."""
     sig = f"v{AI_RAW_VERSION}|{style}|seed{int(m.get('body_seed', 1))}|img{int(os.path.getmtime(image_path(aid)))}"
-    if style == "ai_warp":
-        sig += f"|{float(m.get('body_motion', 1.0))}|area{face_area(m)}"
+    if style == "ai_warp":     # the warp guiding it moves right outside a drawn area ("t")
+        sig += f"|{float(m.get('body_motion', 1.0))}|area{'t' if face_area(m) else ''}{face_area(m)}"
     return sig + _ai_extra(m, style)
 
 
@@ -756,7 +756,7 @@ def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exa
     Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
     job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
            "style": style, "strength": float(m.get("body_motion", 1.0)) or 1.0, "seed": int(m.get("body_seed", 1)),
-           "out": body_path(aid, eng), "raw": ai_raw_path(aid), "reuse": reuse,
+           "out": body_path(aid, eng), "raw": ai_raw_path(aid), "reuse": reuse, "tight": bool(exact),
            "prompt": None if style == "ai_warp" else ai_prompt(m), "cfg": ai_cfg(m)}
     with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
         json.dump(job, f)

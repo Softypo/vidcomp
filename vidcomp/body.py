@@ -85,17 +85,21 @@ def changed_area(image, idle_video: str | None, region=None) -> np.ndarray:
     return _fill_spans(b & (nb > 90))
 
 
-def _masks(changed: np.ndarray, size: tuple[int, int]):
+def _masks(changed: np.ndarray, size: tuple[int, int], tight: bool = False):
     """(overlay alpha, warp weight) from the changed-area map. The overlay
     covers the changed area plus a margin, with a soft edge; the warp is
-    exactly zero under the overlay and eases in further out."""
+    exactly zero under the overlay and eases in further out.
+    tight: the area is a face area the user drew, so it is where the face
+    renderer shows, not an estimate: the body moves from right outside the
+    overlay, easing in over a short band (an estimated area keeps a wide
+    still band around it, in case the renderer moves more than it found)."""
     from PIL import Image, ImageFilter
     m = Image.fromarray(changed.astype(np.uint8) * 255)
     margin = max(2, round(0.03 * LOW))
     over = _dilate(m, margin).filter(ImageFilter.GaussianBlur(margin * 0.6))
     # distance from the overlay's outer edge, in steps of `step` pixels, eased 0..1
-    zone = _dilate(m, margin * 3)
-    step, n = 2, max(4, round(0.07 * LOW / 2))
+    zone = _dilate(m, margin if tight else margin * 3)
+    step, n = (1, max(4, round(0.04 * LOW))) if tight else (2, max(4, round(0.07 * LOW / 2)))
     level = np.zeros(changed.shape, np.float32)
     cur = zone
     for _ in range(n):
@@ -213,18 +217,18 @@ def save_mask(changed: np.ndarray, size, path: str):
     os.replace(path + ".tmp.png", path)
 
 
-def warp_frames(img, changed: np.ndarray, face, strength: float, n: int, motion=_motion):
+def warp_frames(img, changed: np.ndarray, face, strength: float, n: int, motion=_motion, tight: bool = False):
     """The picture breathing: n frames (uint8 H x W x 3) of a seamless loop."""
     import torch
     import torch.nn.functional as F
     W, H = img.size
-    _, weight = _masks(changed, (W, H))
+    _, weight = _masks(changed, (W, H), tight)
     cx, chin, fw = _geometry(face, changed, (W, H))
     breath, arm_l, arm_r = _fields((W, H), cx, chin, fw)
     k = float(strength)
     amp_breath = 0.03 * fw * k                # chest rise in pixels at full breath
     amp_arm = 0.008 * k                       # arm turn in radians
-    base = [torch.from_numpy(f * weight) for f in (breath * amp_breath, arm_l * amp_arm, arm_r * amp_arm)]
+    base = [torch.from_numpy((f * weight).astype(np.float32)) for f in (breath * amp_breath, arm_l * amp_arm, arm_r * amp_arm)]
     src = torch.from_numpy(np.asarray(img, np.float32)).permute(2, 0, 1)[None]
     gy, gx = torch.meshgrid(torch.arange(H, dtype=torch.float32), torch.arange(W, dtype=torch.float32), indexing="ij")
     with torch.no_grad():
@@ -277,14 +281,14 @@ def build(image_path: str, idle_video: str, out_video: str, out_mask: str, stren
     changed = analyse(img, idle_video, face, region, exact)
     enc = Encoder(out_video, W, H)
     try:
-        for f in warp_frames(img, changed, face, strength, FPS * LOOP_SECONDS):
+        for f in warp_frames(img, changed, face, strength, FPS * LOOP_SECONDS, tight=exact):
             enc.write(f)
         enc.close()
     except BaseException:
         enc.abort()
         raise
     save_mask(changed, (W, H), out_mask)
-    _, weight = _masks(changed, (W, H))
+    _, weight = _masks(changed, (W, H), exact)
     moved = float((weight > 0.01).mean())
     fw = _geometry(face, changed, (W, H))[2]
     log(f"body loop: face width {fw:.0f} px, {moved:.0%} of the picture moves")
