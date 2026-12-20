@@ -2,9 +2,11 @@
 -> avatar clips, all overlapping.
 
 Chunking adapts to the renderer: the first sentence is voiced and rendered on
-its own so the avatar starts talking quickly; while a clip renders, the next
-sentences pile up and become one larger chunk, so the renderer is never idle
-and the number of clip seams stays low.
+its own so the avatar starts talking quickly. Each later chunk gets as much
+text as the renderer can turn into video before the clips already queued have
+finished playing (from its measured speed), so the face does not freeze
+between clips: the chunks grow from short to long as the lead builds up. A
+sentence too long for the time left is split at a comma.
 """
 from __future__ import annotations
 
@@ -40,6 +42,68 @@ OPEN_NOTE = (" You can open web pages for the user: the open_link tool opens a p
 OPENED_NOTE = ("\n\n[Done by the app just now, as I asked: {done} Do not call open_link for it again; just tell me "
                "in a few words.]")
 OPEN_NUDGE = "\n\n[You can open web pages for me: call the open_link tool with the page's address.]"
+# speech seconds per second of work, learned over the session: renderer -> render speed, TTS engine -> voicing speed
+_SPEED: dict[str, float] = {}
+_TTS_SPEED: dict[str, float] = {}
+_OVERHEAD = 1.0          # seconds a render costs on top of its length (start-up, the clip's file)
+_FIRST_CHARS = 60        # the first chunk: short, so the face starts talking quickly
+_MIN_CHARS = 25          # later chunks are not cut shorter than about a clause
+_CLAUSE = re.compile(r"[,;:\u2014\u2013]\s+|\s+[\u2014\u2013-]\s+")
+
+
+def _learn(table: dict, key: str, speech: float, seconds: float, overhead: float = 0.0):
+    """Update a speed (speech seconds per second of work) from one job."""
+    if speech < 0.5 or seconds <= 0:
+        return
+    k = speech / max(0.05, seconds - overhead)
+    table[key] = k if key not in table else 0.6 * table[key] + 0.4 * k
+
+
+def _render_speed(eng: str) -> float:
+    if eng in _SPEED:
+        return _SPEED[eng]
+    try:     # not measured yet: from the renderer's frame rate (generation only, so a little optimistic)
+        fps = float(avatars.status().get("fps") or 0)
+    except Exception:
+        fps = 0.0
+    return 0.7 * fps / 25.0 if fps > 0 else 1.0     # both renderers make 25 fps video
+
+
+def _clause_split(text: str, limit: int) -> tuple[str, str] | None:
+    """text cut at the last comma (or semicolon, dash...) that leaves a first
+    part of at most limit characters, else at the first one (still shorter
+    than the whole); None when there is no sensible cut."""
+    cuts = []
+    for m in _CLAUSE.finditer(text):
+        head = text[:m.start() + 1].rstrip() if text[m.start()] in ",;:" else text[:m.start()].rstrip()
+        if len(head) >= 20 and len(text) - m.end() >= 15:
+            cuts.append((head, text[m.end():].strip()))
+    fit = [c for c in cuts if len(c[0]) <= limit]
+    return fit[-1] if fit else cuts[0] if cuts else None
+
+
+def _schedule_chars(plan: list[dict], now: float, k: float, r: float, cps: float) -> float:
+    """How many characters the next chunk can have so that its clip is ready
+    before the queued clips finish playing. plan: the clips so far, in order:
+    {dur, start (render start or None), ready (video ready or None)}. k: render
+    speed, r: TTS seconds of work per speech second, cps: characters per speech second."""
+    end, free = None, now
+    for c in plan:
+        if c["ready"] is not None:
+            ready = c["ready"]
+        else:
+            start = c["start"] if c["start"] is not None else max(free, now)
+            ready = max(start, free) + _OVERHEAD + c["dur"] / k
+        free = ready
+        begin = ready + 0.2 if end is None else max(ready + 0.2, end)    # the page starts it a moment later
+        end = begin + c["dur"]
+    if end is None:
+        return float("inf")
+    # the next render starts when the renderer is free and this chunk has been voiced (r * d seconds from now)
+    d = min(k * (end - free - _OVERHEAD), k * (end - now - _OVERHEAD) / (1 + k * r))
+    return 0.9 * d * cps
+
+
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
@@ -168,6 +232,8 @@ def _respond(t: Turn):
     want_video = t.video
 
     sentences: list[str] = []
+    plan: list[dict] = []        # the clips queued for the renderer, for sizing the next chunk (see _schedule_chars)
+    eng_r = avatars.engine() if want_video else ""
     state = {"llm_done": False, "tts_done": False}
     cv = threading.Condition()
     render_q: list[dict] = []
@@ -184,9 +250,22 @@ def _respond(t: Turn):
                     t.check()
                     if not sentences and state["llm_done"]:
                         return
+                    # the first chunk stays short so the face starts talking quickly; later ones are as long
+                    # as the renderer can turn into video before the queued clips have played
+                    # (a renderer slower than real time pauses anyway: short chunks keep each pause short)
+                    limit = max_chars if idx else min(max_chars, _FIRST_CHARS)
+                    if idx and want_video and plan:
+                        k = max(0.1, _render_speed(eng_r))
+                        said = sum(c["chars"] for c in plan)
+                        cps = said / max(0.5, sum(c["dur"] for c in plan)) if said else 14.0
+                        fit = _schedule_chars(plan, time.time(), k, 1 / _TTS_SPEED.get(engine, 5.0), cps)
+                        limit = int(max(_MIN_CHARS, min(max_chars, fit)))
                     chunk = sentences.pop(0)
-                    # the first chunk stays short so the face starts talking quickly
-                    limit = max_chars if idx else min(max_chars, 60)
+                    if len(chunk) > limit and want_video:
+                        cut = _clause_split(chunk, limit)
+                        if cut:
+                            chunk = cut[0]
+                            sentences.insert(0, cut[1])
                     while sentences and len(chunk) + 1 + len(sentences[0]) <= limit:
                         chunk += " " + sentences.pop(0)
                 spoken = llm.clean_for_speech(chunk)
@@ -194,7 +273,9 @@ def _respond(t: Turn):
                     continue
                 wav = os.path.join(t.dir, f"a_{idx}.wav")
                 try:
+                    t_tts = time.time()
                     _, dur = tts_mod.synthesize(spoken, engine, voice=voice, speed=speed, out_path=wav, pitch=pitch)
+                    _learn(_TTS_SPEED, engine, dur, time.time() - t_tts)
                 except Exception as e:
                     log.error(f"TTS failed: {e}")
                     t.emit("tts_error", i=idx, text=spoken, message=str(e))
@@ -206,7 +287,9 @@ def _respond(t: Turn):
                 if want_video:
                     avatars.prefetch(wav)
                     with cv:
-                        render_q.append({"i": idx, "wav": wav})
+                        entry = {"dur": float(dur), "chars": len(spoken), "start": None, "ready": None}
+                        plan.append(entry)
+                        render_q.append({"i": idx, "wav": wav, "plan": entry})
                         cv.notify_all()
                 idx += 1
         except Cancelled:
@@ -229,13 +312,20 @@ def _respond(t: Turn):
                 cv.notify_all()
             out = os.path.join(t.dir, f"v_{job['i']}.mp4")
             try:
+                with cv:
+                    job["plan"]["start"] = t0 = time.time()
                 r = avatars.render(job["wav"], c.get("avatar") or "default", out, follows=job["i"] > 0)
+                with cv:
+                    job["plan"]["ready"] = time.time()
+                _learn(_SPEED, eng_r, job["plan"]["dur"], time.time() - t0, _OVERHEAD)
                 url = t.url(f"v_{job['i']}.mp4")
                 for clip in t.clips:
                     if clip["i"] == job["i"]:
                         clip["video"] = url
                 t.emit("video", i=job["i"], url=url, fps=r.get("fps"))
             except Exception as e:
+                with cv:
+                    job["plan"]["ready"] = time.time()      # the page plays its voice alone
                 log.error(f"avatar render failed: {e}")
                 t.emit("video_error", i=job["i"], message=str(e))
 

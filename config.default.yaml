@@ -77,7 +77,7 @@ stt:
 
 tts:
   speed: 1.0
-  max_chunk_chars: 240   # longer = fewer clip seams, shorter = faster first words
+  max_chunk_chars: 240   # the longest piece of a reply voiced at once (with video, pieces are sized to the renderer's speed up to this)
   engines:
     kokoro:
       voice: af_heart

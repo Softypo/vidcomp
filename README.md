@@ -279,7 +279,11 @@ and `OLLAMA_KV_CACHE_TYPE=q8_0`, then restart Ollama. Both make the context use 
 
 The first sentence of a reply is voiced and rendered on its own. The face starts talking about 3 to 5 seconds
 after you finish speaking, not counting the language model's own time. While it talks, the rest renders in the
-background.
+background, in pieces sized to the renderer's measured speed: each piece gets as much text as can be rendered before
+the clips already waiting have played, so the face does not freeze between clips. The pieces start short (a
+sentence may be split at a comma) and grow as the renderer gets ahead. The speed is learned from the first reply
+after a start, so that one may still pause once. A renderer slower than real time (FlashHead on a smaller GPU)
+pauses briefly between clips; DITTO or a smaller FlashHead size avoids that.
 
 ### Other devices
 
