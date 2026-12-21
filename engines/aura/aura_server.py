@@ -28,6 +28,10 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 CK = os.path.join(HERE, "checkpoints")
+TAEHV_DIR = os.path.join(HERE, "taehv")     # TAEHV, the light video decoder (setup_tasks aura-taehv)
+# TAEHV's input: "model" = the latents as AURA makes them (measured: 32 dB PSNR from the full decoder's
+# frames); "vae" = rescaled as the full decoder takes them (17 dB: wrong)
+TAE_SPACE = "model"
 sys.path.insert(0, SRC)
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.join(HERE, "compile_cache"))
 os.environ.setdefault("TRITON_CACHE_DIR", os.path.join(HERE, "compile_cache", "triton"))
@@ -279,6 +283,50 @@ class Int8Linear(torch.nn.Module):
         return F.linear(x, w, self.bias)
 
 
+class Int8Slots:
+    """One layer's cached keys or values as 8-bit integers, with a scale per token and head: half
+    the memory of bfloat16. AURA's attention block writes a chunk's slot (cache[:, a:b] = k) and
+    reads the cache back (cache[:, :b]); this stands in for the bfloat16 tensor in both."""
+
+    def __init__(self, shape, device):
+        self.q = torch.zeros(shape, dtype=torch.int8, device=device)
+        self.s = torch.zeros((*shape[:-1], 1), dtype=torch.float16, device=device)
+
+    def __setitem__(self, idx, val):
+        v = val.float()
+        scale = v.abs().amax(dim=-1, keepdim=True).clamp_min(1e-6) / 127
+        self.q[idx] = (v / scale).round_().clamp_(-127, 127).to(torch.int8)
+        self.s[idx] = scale.to(torch.float16)
+
+    def __getitem__(self, idx):
+        return (self.q[idx].float() * self.s[idx].float()).to(torch.bfloat16)
+
+
+def int8_kv_cache(KVCache, num_layers, num_heads, head_dim, device, **kw):
+    """AURA's rolling KV cache, with Int8Slots in place of its bfloat16 tensors."""
+
+    class Int8KVCache(KVCache):
+        @torch.no_grad()
+        def advance(self):
+            self.block_idx += 1
+            if self.block_idx >= self.num_slots:          # evict the oldest block, as KVCache does
+                b = self.block_tokens
+                for slots in self.k + self.v:
+                    for t in (slots.q, slots.s):
+                        t[:, b:-b] = t[:, 2 * b:].clone()
+
+    kv = Int8KVCache(num_layers=0, num_heads=num_heads, head_dim=head_dim, device=device, **kw)
+    shape = (1, kv.num_slots * kv.block_tokens, num_heads, head_dim)
+    kv.k = [Int8Slots(shape, device) for _ in range(num_layers)]
+    kv.v = [Int8Slots(shape, device) for _ in range(num_layers)]
+    return kv
+
+
+def kv_tensors(kv) -> list:
+    """The KV cache's GPU tensors (for its size, and to park it in system memory)."""
+    return [t for x in kv.k + kv.v for t in ((x.q, x.s) if isinstance(x, Int8Slots) else (x,))]
+
+
 def _host(t: torch.Tensor) -> torch.Tensor:
     """Pinned (page-locked) system memory copies faster to and from the GPU, but Windows may not
     grant much of it; ordinary memory works too, only slower."""
@@ -303,7 +351,8 @@ def video_rate(feat: torch.Tensor, fps: int, n: int) -> torch.Tensor:
 
 
 class Aura:
-    def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False):
+    def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False,
+                 kv8=False, light_decoder=False):
         from aura.configs import CONFIGS
         from aura.model import AuraDiT
         from aura.pipeline import FlowSchedule
@@ -378,7 +427,23 @@ class Aura:
         total = torch.cuda.get_device_properties(0).total_memory / 2**30
         self.decode_group = cfg.vae_decode_group if total >= 40 else 1
         self.int8 = bool(quant)
+        self.kv8 = bool(kv8)
+        # The light decoder: TAEHV, a small network trained to decode the same latents as the Wan VAE,
+        # with about 0.7 GB of working memory instead of about 6 GB at 576 px, and about 20 times faster
+        # (measured: 32 dB PSNR from the full decoder's frames, a little softer). The full VAE
+        # then only encodes each avatar picture, so it waits in system memory.
+        self.tae = self.tae_stream = None
+        tae_file = os.path.join(TAEHV_DIR, "taew2_2.pth" if self.v22 else "taew2_1.pth")
+        if light_decoder and os.path.isfile(tae_file):
+            sys.path.insert(0, TAEHV_DIR)
+            from taehv import TAEHV
+            self.tae = TAEHV(tae_file).to(self.dev, torch.float16).eval().requires_grad_(False)
+            self.vae.model.to("cpu")
+            torch.cuda.empty_cache()
+        elif light_decoder:
+            log("the light video decoder is not installed (setup_tasks.py aura-taehv): using the full one")
         self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps" + (", 8-bit" if quant else "")
+                        + (", 8-bit KV cache" if kv8 else "") + (", light decoder" if self.tae is not None else "")
                         + (", compiled" if compile_model else "")
                         + (", audio on the processor" if audio_cpu else ""))
         log(f"model loaded in {time.time() - t0:.1f}s")
@@ -399,20 +464,26 @@ class Aura:
         crop = img.crop((left, top, left + bw, top + bh)).resize((gw, gh), Image.LANCZOS)
         ref = torch.from_numpy(np.asarray(crop).copy()).permute(2, 0, 1).float().div(127.5).sub(1)
         ref = ref[:, None].to(self.dev, cfg.vae_dtype)                                  # 3 1 H W
+        if self.tae is not None:            # the full VAE waits in system memory between pictures
+            self.vae.model.to(self.dev)
         self.ref_latent = torch.stack(self.vae.encode([ref]))
+        if self.tae is not None:
+            self.vae.model.to("cpu")
+            torch.cuda.empty_cache()
         self.place = Placement(img, box, self.full_frame, _clip_area(img, area))
         lat_h, lat_w = gh // cfg.vae_stride[1], gw // cfg.vae_stride[2]
         self.lat = (lat_h, lat_w)
         if self.kv is None or self.kv_shape != (lat_h, lat_w):
             self.kv = self.kv_host = None
             torch.cuda.empty_cache()
-            self.kv = KVCache(
+            kw = dict(
                 num_layers=cfg.num_layers, num_heads=cfg.num_heads, head_dim=cfg.dim // cfg.num_heads,
                 tokens_per_frame=(lat_h // cfg.patch_size[1]) * (lat_w // cfg.patch_size[2]),
                 frames_per_block=cfg.frames_per_block, window=cfg.kv_window,
                 segment_frames=cfg.segment_frames, ref_rope_offset=cfg.ref_rope_offset,
                 rope_max_block=cfg.segment_frames // cfg.frames_per_block - 1 if cfg.rope_reindex else None,
                 device=self.dev)
+            self.kv = int8_kv_cache(KVCache, **kw) if self.kv8 else KVCache(**kw)
             self.kv_shape = (lat_h, lat_w)
         self.gen_size = (gw, gh)
         # The video decoder needs about 6 GB at 576 px (scaled by the area; measured: Wan 2.1 at
@@ -422,12 +493,14 @@ class Aura:
         # slower. The margin (2.5 GB) matters: with less, the allocator keeps freeing and re-making its
         # blocks near the budget, and decoding takes almost twice as long (measured on a 12 GB card).
         need = (6.0 if not self.v22 else 6.5) * 2**30 * (gw * gh) / (576 * 576) + 2.5 * 2**30
+        if self.tae is not None:
+            need = 1.0 * 2**30 * (gw * gh) / (576 * 576)
         free = self.budget - torch.cuda.memory_allocated()
-        kv_bytes = sum(t.numel() * t.element_size() for t in self.kv.k + self.kv.v)
+        kv_bytes = sum(t.numel() * t.element_size() for t in kv_tensors(self.kv))
         self.park_kv = free < need
         self.park_model = free + kv_bytes < need
         if self.park_kv and self.kv_host is None:
-            self.kv_host = [_host(torch.empty_like(t, device="cpu")) for t in self.kv.k + self.kv.v]
+            self.kv_host = [_host(torch.empty_like(t, device="cpu")) for t in kv_tensors(self.kv)]
         if self.park_model and self.model_host is None:
             self.model_host = [_host(p.data.to("cpu")) for p in self._weights()]
         self.image_key = key
@@ -443,11 +516,15 @@ class Aura:
         system memory copy is made once and they are only dropped from the GPU."""
         kv, n = self.kv, len(self.kv.k)
         if out:
-            for i, t in enumerate(kv.k + kv.v):
+            for i, t in enumerate(kv_tensors(kv)):
                 self.kv_host[i].copy_(t, non_blocking=True)
             torch.cuda.synchronize()
-            kv.k = [None] * n
-            kv.v = [None] * n
+            if self.kv8:
+                for x in kv.k + kv.v:
+                    x.q = x.s = None
+            else:
+                kv.k = [None] * n
+                kv.v = [None] * n
             if self.park_model:
                 for p, h in zip(self._weights(), self.model_host):
                     p.data = h
@@ -456,8 +533,29 @@ class Aura:
                 for p, h in zip(self._weights(), self.model_host):
                     p.data = h.to(self.dev, non_blocking=True)
             gpu = [h.to(self.dev, non_blocking=True) for h in self.kv_host]
-            kv.k, kv.v = gpu[:n], gpu[n:]
+            if self.kv8:
+                for x, q, sc in zip(kv.k + kv.v, gpu[0::2], gpu[1::2]):
+                    x.q, x.s = q, sc
+            else:
+                kv.k, kv.v = gpu[:n], gpu[n:]
             torch.cuda.synchronize()
+
+    def _decode_light(self, latents, first: bool) -> torch.Tensor:
+        """The same with TAEHV, streamed: it keeps its own memory of the previous frames between
+        chunks, as the full decoder keeps its causal cache."""
+        from taehv import StreamingTAEHV
+        if first or self.tae_stream is None:
+            self.tae_stream = StreamingTAEHV(self.tae)
+        z = latents
+        if TAE_SPACE == "vae":
+            mean, inv_std = self.vae.scale
+            z = latents / inv_std.view(-1, 1, 1, 1).to(latents.dtype) + mean.view(-1, 1, 1, 1).to(latents.dtype)
+        frames = []
+        f = self.tae_stream.decode(z.permute(1, 0, 2, 3)[None].to(torch.float16))       # N T C H W
+        while f is not None:
+            frames.append(f)
+            f = self.tae_stream.decode()
+        return torch.cat(frames, 1)[0].permute(1, 0, 2, 3).float().mul_(2).sub_(1)      # 3 T H W in [-1, 1]
 
     def _weights(self):
         """Everything the model keeps on the GPU: parameters, and the 8-bit layers' buffers."""
@@ -466,6 +564,8 @@ class Aura:
     def _decode(self, latents, first: bool) -> torch.Tensor:
         """One chunk of latents [C, F, h, w] -> video [3, frames, H, W], continuing the causal VAE."""
         from aura.wan.vae2_2 import unpatchify
+        if self.tae is not None:
+            return self._decode_light(latents, first)
         vae = self.vae.model
         mean, inv_std = self.vae.scale
         with torch.autocast("cuda", dtype=self.cfg.vae_dtype):
@@ -722,7 +822,8 @@ def _check_installed(size):
 
 
 def _make(args) -> Aura:
-    return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8)
+    return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8, args.kv8,
+                args.light_decoder)
 
 
 def _load(args):
@@ -781,6 +882,9 @@ def main():
     ap.add_argument("--audio-cpu", action="store_true", help="run the audio encoder on the CPU (GPU memory saver)")
     ap.add_argument("--int8", action="store_true",
                     help="keep the model's big layers as 8-bit integers: about half the model's GPU memory")
+    ap.add_argument("--kv8", action="store_true", help="keep the KV cache as 8-bit integers: half its GPU memory")
+    ap.add_argument("--light-decoder", action="store_true",
+                    help="decode the video with TAEHV: about 0.7 GB of working memory instead of about 6 GB")
     ap.add_argument("--crop-only", action="store_true",
                     help="output only the animated box instead of the whole picture")
     ap.add_argument("--selftest", action="store_true", help="load, render one clip, exit")

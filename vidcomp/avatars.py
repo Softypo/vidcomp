@@ -90,6 +90,8 @@ AURA = EngineProcess(
                      "--model", aura_model(), "--steps", str(_aura_cfg().get("steps", 4))]
                     + ([] if _aura_cfg().get("compile", True) else ["--no-compile"])
                     + (["--int8"] if _aura_cfg().get("int8", True) else [])
+                    + (["--kv8"] if _aura_cfg().get("kv8", True) else [])
+                    + (["--light-decoder"] if _aura_cfg().get("light_decoder", False) else [])
                     + ([] if _aura_cfg().get("full_frame", True) else ["--crop-only"])
                     + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_aura_cfg().get("port", 8904)),
@@ -144,7 +146,7 @@ def engine() -> str:
 _REMOVE = {
     "ditto": [".venv", "src", "checkpoints", "trt_cache", "tmp", "__pycache__"],
     "flashhead": [".venv", "src", "checkpoints", "compile_cache", "__pycache__"],
-    "aura": [".venv", "src", "checkpoints", "compile_cache", "__pycache__"],
+    "aura": [".venv", "src", "checkpoints", "taehv", "compile_cache", "__pycache__"],
     "aura5b": [os.path.join("checkpoints", "aura-5b.safetensors"), os.path.join("checkpoints", "Wan2.2_VAE.pth"),
                os.path.join("checkpoints", "wav2vec2-large-xlsr-53-english")],
 }

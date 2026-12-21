@@ -7,6 +7,7 @@
     python scripts/setup_tasks.py flashhead-models download FlashHead Lite + wav2vec2 (about 8 GB)
     python scripts/setup_tasks.py aura-src        download the Kyutai AURA source (pinned commit)
     python scripts/setup_tasks.py aura-models [5b] download AURA-1.3B (about 7 GB), or AURA-5B (about 27 GB)
+    python scripts/setup_tasks.py aura-taehv      download TAEHV, AURA's light video decoder (45 MB, MIT license)
     python scripts/setup_tasks.py motion-model    download LTX-Video 2B distilled for AI body movement (6 GB)
     python scripts/setup_tasks.py password        create the admin password if none is set
     python scripts/setup_tasks.py set KEY VALUE   set a config value, e.g. avatar.decoder pytorch
@@ -138,6 +139,41 @@ def flashhead_src():
 
 def aura_src():
     _github_src(AURA_REPO, AURA_COMMIT, os.path.join(AURA_DIR, "src"), "AURA")
+
+
+# TAEHV (madebyollin/taehv, MIT): tiny decoders for the Wan 2.1 / 2.2 latents, pinned and checked
+TAEHV_URL = "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/"
+TAEHV_FILES = {
+    "taehv.py": "99545f093b36c16297ad182ce18a5dce2ebc98bb611f5e8dfa2dce431ba39ce2",
+    "taew2_1.pth": "d26151e76cdc2c9424bef988de874b33d9a53f30ef3060cd556c429c469c797e",
+    "taew2_2.pth": "d053e216ca50e2bb837bbcd79b85f0366bea00e5938025572382a773b74c559a",
+    "LICENSE": "532f9e394518ffddecd294a517d5b41d79d3d3866c3fb95a6cb0e8bcc02370bf",
+}
+
+
+def aura_taehv():
+    import hashlib
+    import httpx
+    dest = os.path.join(AURA_DIR, "taehv")
+    os.makedirs(dest, exist_ok=True)
+    for name, sha in TAEHV_FILES.items():
+        path = os.path.join(dest, name)
+        if os.path.isfile(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == sha:
+            continue
+        say(f"downloading TAEHV {name}")
+
+        def get(name=name, sha=sha):
+            r = httpx.get(TAEHV_URL + name, timeout=120, follow_redirects=True)
+            r.raise_for_status()
+            if hashlib.sha256(r.content).hexdigest() != sha:
+                raise RuntimeError(f"the TAEHV download {name} is corrupted (checksum mismatch)")
+            return r.content
+
+        data = retry(get, f"TAEHV {name} download")
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+    say("TAEHV ready")
 
 
 def _aura_convert(src, dst):
@@ -426,6 +462,8 @@ if __name__ == "__main__":
             aura_src()
         elif cmd == "aura-models":
             aura_models(sys.argv[2] if len(sys.argv) > 2 else "1.3b")
+        elif cmd == "aura-taehv":
+            aura_taehv()
         elif cmd == "motion-model":
             motion_model()
         elif cmd == "password":

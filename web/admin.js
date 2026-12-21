@@ -502,7 +502,7 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
-    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true }, av.aura || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
@@ -588,6 +588,12 @@ const TABS = {
               field("8-bit model", select(av.aura, "int8", [["true", "On (half the model's GPU memory)"], ["false", "Off"]], (v) => { av.aura.int8 = v === "true"; }),
                 "Keeps the model's large layers as 8-bit numbers: about 1.4 GB less GPU memory for AURA-1.3B and 5 GB less for AURA-5B, " +
                 "for example to share the card with a large language model. The video looks nearly the same. The model files stay as they are."),
+              field("8-bit memory of past frames", select(av.aura, "kv8", [["true", "On (half its GPU memory)"], ["false", "Off"]], (v) => { av.aura.kv8 = v === "true"; }),
+                "AURA remembers the last few chunks of video (its KV cache) to keep the motion smooth. As 8-bit numbers this takes about 1.5 GB less " +
+                "GPU memory for AURA-1.3B (2 GB less for AURA-5B), about 6% slower; the video looks nearly the same."),
+              field("Video decoder", select(av.aura, "light_decoder", [["false", "Full (sharpest)"], ["true", "Light (TAEHV: much less GPU memory, faster)"]], (v) => { av.aura.light_decoder = v === "true"; }),
+                "The decoder turns the model's output into pictures. The full one needs about 6 GB of working memory at 576 px; " +
+                "the light one (TAEHV, a small network trained to imitate it) about 0.7 GB, and it is about 20 times faster; fine lines are a little softer."),
               field("Compile for this GPU", select(av.aura, "compile", [["true", "On (faster)"], ["false", "Off (starts sooner)"]], (v) => { av.aura.compile = v === "true"; }),
                 "On: the very first start takes a few extra minutes; later starts reuse the result. Changing a setting here restarts the renderer."),
               field("Picture", select(av.aura, "full_frame", [["true", "The whole picture, like DITTO"], ["false", "Only the animated box"]], (v) => { av.aura.full_frame = v === "true"; }),

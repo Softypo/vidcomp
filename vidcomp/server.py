@@ -685,7 +685,8 @@ def _install_steps(name: str) -> list[tuple[str, list[str]]]:
     if name == "aura":
         return [("Downloading the AURA source", setup + ["aura-src"]),
                 ("Installing the AURA packages", [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, "aura")]),
-                ("Downloading AURA-1.3B (about 7 GB)", setup + ["aura-models", "1.3b"])]
+                ("Downloading AURA-1.3B (about 7 GB)", setup + ["aura-models", "1.3b"]),
+                ("Downloading the light video decoder (45 MB)", setup + ["aura-taehv"])]
     if name == "aura5b":
         return [("Downloading AURA-5B (about 27 GB, kept as 16 GB)", setup + ["aura-models", "5b"])]
     if name == "motion":

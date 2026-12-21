@@ -301,6 +301,7 @@ if ($Aura.IsPresent -or $Aura5B.IsPresent -or $auraInstalled) {
     Invoke-Tool 'Downloading the AURA source' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-src')
     Invoke-Tool 'Installing AURA' $Uv @('sync', '--frozen', '--project', $AuraDir)
     Invoke-Tool 'Downloading AURA-1.3B' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-models', '1.3b')
+    Invoke-Tool 'Downloading the light video decoder' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-taehv')
     if ($Aura5B.IsPresent -or (Test-Path (Join-Path $AuraDir 'checkpoints\aura-5b.safetensors'))) {
         Invoke-Tool 'Downloading AURA-5B' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-models', '5b')
     }

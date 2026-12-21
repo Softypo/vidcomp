@@ -19,6 +19,7 @@ engines/motion/checkpoints/
 engines/ditto/src/
 engines/flashhead/src/
 engines/aura/src/
+engines/aura/taehv/
 
 # --- built for each GPU (TensorRT engine) ----------------------------------
 engines/ditto/trt_cache/

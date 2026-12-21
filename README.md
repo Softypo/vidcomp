@@ -204,7 +204,14 @@ language model on the same card it may not fit at all; *Settings > Status* shows
 default; *Settings > Avatars*, under AURA) keeps the model's large layers as 8-bit numbers, expanded layer by layer as they
 run: 1.4 GB less GPU memory for AURA-1.3B (its peak on an RTX 3060 drops from about 9.1 to 7.7 GB) and 5 GB less
 for AURA-5B, at the same speed, with frames nearly identical to the full model's (39 dB PSNR, measured). It is
-made from the installed model as it loads, so no other file is needed.
+made from the installed model as it loads, so no other file is needed. *8-bit memory of past frames* (also on by
+default) does the same for AURA's KV cache, the last few chunks of video it remembers to keep the motion smooth:
+about 1.5 GB less for AURA-1.3B (2 GB for AURA-5B), about 6% slower; with both, AURA-1.3B peaks at about 6.5 GB
+on an RTX 3060, and its frames stay close to the full model's (38 dB PSNR). *Video decoder: Light* uses
+[TAEHV](https://github.com/madebyollin/taehv) (MIT license, 45 MB, installed with AURA), a small network trained to
+imitate the Wan decoder: about 0.7 GB of working memory instead of 5.5 GB, and about 20 times faster (0.4 s per
+second of video on an RTX 3060 instead of 7.6 s), with frames a little softer in fine lines (32 dB PSNR from the
+full decoder's). With it the full decoder only encodes each avatar picture and otherwise waits in system memory.
 AURA-5B is a larger, optional model (*Download AURA-5B* on the Status page, 27 GB, kept as 16 GB): up to 960 px at
 25 frames/s, but it needs a 24 GB card with nothing else on it and renders many times slower than real time.
 AURA's models are for non-commercial use only (AURA-1.3B: CC BY-NC 4.0; AURA-5B: Snap Inc. non-commercial license).
