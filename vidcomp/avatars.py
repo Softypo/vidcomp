@@ -400,7 +400,16 @@ def _set_style(m: dict, style: str | None, level) -> bool:
 
 def _body_wanted(eng: str, m: dict) -> bool:
     """Body movement needs the renderer's videos to be the whole picture."""
-    return _style_used(m) != "off" and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True)))
+    return _style_used(m) != "off" and _full_frame(eng)
+
+
+def _full_frame(eng: str) -> bool:
+    """The renderer's videos are the whole picture (DITTO always; FlashHead and AURA by their setting)."""
+    if eng == "flashhead":
+        return bool(_fh_cfg().get("full_frame", True))
+    if eng == "aura":
+        return bool(_aura_cfg().get("full_frame", True))
+    return True
 
 
 def _body_sig(aid: str, eng: str, m: dict) -> str:
@@ -413,7 +422,7 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
     extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
     if face_area(m):    # "t": the body moves right outside a drawn area (it used to keep a wide still band)
         extra += "|areat" + ",".join(map(str, face_area(m)))
-    return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{_idle_sig(eng)}|{t}"
+    return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{m.get(f'idle_sig_{eng}', '')}|{t}"
 
 
 def _body_fresh(aid: str, eng: str, m: dict) -> bool:
@@ -623,12 +632,28 @@ def _idle_sig(eng: str) -> str:
     return ""
 
 
-def _idle_fresh(aid: str, eng: str, m: dict) -> bool:
-    if not (os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)):
-        return False
-    # FlashHead and AURA animate a box around the face: a loop made for another face position or area is out of date
-    return eng not in BOXED or ((m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face"))
-                                  and m.get(f"idle_area_{eng}") == face_area(m))
+def _loop_engine(aid: str, m: dict, eng: str | None = None) -> str | None:
+    """The renderer whose idle loop (and body loop) the avatar shows. Switching the renderer, or its
+    settings, keeps the loops an avatar has: they render again only from its card (Redo idle), when
+    its picture or face area changes, or when it has none that fits. The renderer in use's own loop
+    if there is one, else the newest from another renderer whose videos are framed the same way
+    (both the whole picture: an "animated box only" loop fits only its own renderer)."""
+    eng = eng or engine()
+    if os.path.isfile(idle_path(aid, eng)) and (eng == "ditto" or _loop_full(m, eng) == _full_frame(eng)):
+        return eng
+    if not _full_frame(eng):
+        return None
+    best, newest = None, 0.0
+    for other in PROCS:
+        p = idle_path(aid, other)
+        if other != eng and os.path.isfile(p) and _loop_full(m, other) and os.path.getmtime(p) > newest:
+            best, newest = other, os.path.getmtime(p)
+    return best
+
+
+def _loop_full(m: dict, eng: str) -> bool:
+    """The idle loop made by `eng` is the whole picture (as recorded when it was made)."""
+    return eng == "ditto" or "full=False" not in m.get(f"idle_sig_{eng}", "")
 
 
 _meta_lock = threading.Lock()   # the worker and web requests read and write meta.json at the same time
@@ -675,13 +700,15 @@ def get(aid: str) -> dict | None:
     m = _meta(aid)
     eng = engine()
     v = int(os.path.getmtime(image_path(aid)))
-    ip = idle_path(aid, eng)
-    idle_ok = _idle_fresh(aid, eng, m)
+    src = _loop_engine(aid, m, eng)
+    idle_ok = src is not None
+    src = src or eng
+    ip = idle_path(aid, src)
     st = m.get(_status_key(eng), "pending")
-    body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, eng, m)
-    bt = int(os.path.getmtime(body_path(aid, eng))) if body_ok else 0
+    body_ok = idle_ok and _body_wanted(eng, m) and _body_fresh(aid, src, m)
+    bt = int(os.path.getmtime(body_path(aid, src))) if body_ok else 0
     amask = ""
-    if idle_ok and not body_ok and (eng == "ditto" or bool(_fh_cfg().get("full_frame", True))):
+    if idle_ok and not body_ok and _full_frame(eng):
         try:
             p = _area_mask(aid, m)
             if p:
@@ -697,12 +724,15 @@ def get(aid: str) -> dict | None:
             "order": m.get("order"),          # the place in the list (Settings > Avatars); None: after the others
             "image_url": f"/data/avatars/{aid}/image.png?v={v}",
             "idle_url": f"/data/avatars/{aid}/{os.path.basename(ip)}?v={int(os.path.getmtime(ip))}" if idle_ok else "",
-            "idle_status": "ready" if idle_ok else st if st in ("rendering", "error") else "pending",
-            "body_url": f"/data/avatars/{aid}/body_{eng}.mp4?v={bt}" if body_ok else "",
-            "mask_url": f"/data/avatars/{aid}/mask_{eng}.png?v={bt}" if body_ok else "",
+            # a requested idle loop is "rendering" (or "error") while the kept one plays on
+            "idle_status": st if st in ("rendering", "error") and (not idle_ok or m.get("idle_redo"))
+                           else "ready" if idle_ok else "pending",
+            "idle_engine": LABELS[src] if idle_ok and src != eng else "",   # a kept loop from another renderer
+            "body_url": f"/data/avatars/{aid}/body_{src}.mp4?v={bt}" if body_ok else "",
+            "mask_url": f"/data/avatars/{aid}/mask_{src}.png?v={bt}" if body_ok else "",
             "area_mask_url": amask,     # no body loop, but a drawn face area: the videos show only there
             "body_status": ("off" if not _body_wanted(eng, m) else "ready" if body_ok
-                            else m.get(f"body_status_{eng}", "pending"))}
+                            else m.get(f"body_status_{src}", "pending"))}
 
 
 def list_all() -> list[dict]:
@@ -827,6 +857,7 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
                 os.remove(idle_path(aid, "ditto"))
             except OSError:
                 pass
+            _enqueue(aid, False)     # (if that was the loop shown, the avatar needs one)
     return get(aid)
 
 
@@ -851,6 +882,7 @@ def queue_idle(aid: str):
     """Render the avatar's idle loop (again), then its body loop."""
     m = _meta(aid)
     m[_status_key(engine())] = "pending"
+    m["idle_redo"] = True       # (the card shows its progress while a kept loop plays on)
     _save_meta(aid, m)
     _enqueue(aid, True)
 
@@ -859,8 +891,9 @@ def queue_body(aid: str):
     """Make the avatar's body loop (again); the idle loop only if it is missing."""
     eng = engine()
     m = _meta(aid)
-    if _body_wanted(eng, m) and not _body_fresh(aid, eng, m):
-        m[f"body_status_{eng}"] = "pending"     # shows on the avatar card at once
+    src = _loop_engine(aid, m, eng) or eng
+    if _body_wanted(eng, m) and not _body_fresh(aid, src, m):
+        m[f"body_status_{src}"] = "pending"     # shows on the avatar card at once
         _save_meta(aid, m)
     _enqueue(aid, False)
 
@@ -885,12 +918,18 @@ def _idle_worker():
         if not os.path.isfile(image_path(aid)):
             continue
         eng = engine()
-        if redo or not _idle_fresh(aid, eng, _meta(aid)):
-            if not _make_idle(aid, eng):
+        # a new idle loop only when asked for (Redo idle, a new picture or face area) or when the
+        # avatar has none that fits; switching the renderer keeps the loops it has (_loop_engine)
+        if redo or _loop_engine(aid, _meta(aid), eng) is None:
+            if not _make_idle(aid, eng):     # (a failed redo stays on the card: "idle failed")
                 continue
+            m = _meta(aid)
+            if m.pop("idle_redo", None):
+                _save_meta(aid, m)
         m = _meta(aid)
-        if _body_wanted(eng, m) and not _body_fresh(aid, eng, m):
-            _make_body(aid, eng)
+        src = _loop_engine(aid, m, eng)
+        if src and _body_wanted(eng, m) and not _body_fresh(aid, src, m):
+            _make_body(aid, src)
 
 
 def _make_idle(aid: str, eng: str) -> bool:
@@ -936,6 +975,8 @@ def _make_body(aid: str, eng: str):
         mine = face(aid)
         info = {}
         try:   # the area the renderer changes (FlashHead's square), and its own face search if we found none
+            if eng != engine():      # a kept loop of a renderer not running: only one runs at a time
+                raise RuntimeError("not the renderer in use")
             p.ensure(wait=True)
             r = httpx.post(p.url + "/face", timeout=120, json={"image_path": image_path(aid), "face": mine,
                                                                "area": face_area(m)})

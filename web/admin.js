@@ -572,7 +572,8 @@ const TABS = {
               ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), ` (about 8 GB). Until then ${fallback} is used.`)
               : av.engine === "aura" && !auraInstalled
               ? h("span", { style: "color:var(--warn)" }, "AURA is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), ` (about 10 GB). Until then ${fallback} is used.`)
-              : "Only one renderer runs at a time. Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
+              : "Only one renderer runs at a time; switching frees the other one's GPU memory. Avatars keep their idle loops: " +
+                "use Redo idle on an avatar's card to make it again with the new renderer. Only an avatar without a fitting loop gets one."),
           field("Idle loop length (s)", text(av, "idle_seconds", { type: "number" }))),
         av.engine === "aura"
           ? h("div", { class: "form", style: "margin-top:12px" },
@@ -608,7 +609,8 @@ const TABS = {
                 "On: the very first start takes a few extra minutes; later starts reuse the result. Changing a setting here restarts the renderer."),
               field("Picture", select(av.aura, "full_frame", [["true", "The whole picture, like DITTO"], ["false", "Only the animated box"]], (v) => { av.aura.full_frame = v === "true"; }),
                 "AURA animates a box around the face; with the whole picture it is blended back into the image, which keeps its size and shape. " +
-                "Changing the model or the picture renders the idle loops again."))
+                "Avatars keep their idle loops when the model changes (Redo idle on a card makes it again). " +
+                "Switching to only the animated box renders new ones: a whole-picture loop does not fit it."))
           : av.engine === "ditto"
           ? h("div", { class: "form", style: "margin-top:12px" },
               field("Quality steps", range(av, "sampling_timesteps", 10, 50, 5), "Motion quality. Fewer steps render faster; 50 is best."),
@@ -623,10 +625,10 @@ const TABS = {
                 "FlashHead animates a square around the face; with the whole picture it is blended back into the image, which keeps its size and shape."),
               field("Sharpness", select(fh, "upscale", [["false", "Standard (face animated at 512 px)"], ["true", "AI upscaled to the picture's resolution (sharper, slower)"]], (v) => { fh.upscale = v === "true"; }),
                 "Sharpens the face up to 1024 px with Real-ESRGAN. Costs about 60 ms per frame on an RTX 3060 (about half the speed), much less on an RTX 4090. " +
-                "Changing the picture or sharpness renders the idle loops again.")),
+                "Avatars keep their idle loops when this changes (Redo idle on a card makes it again).")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, async () => {
           const switched = av.engine !== startEngine;
-          await saveSettings(switched ? "Saved. Switching the renderer; the idle loops render again for it." : "Saved");
+          await saveSettings(switched ? "Saved. Switching the renderer; the avatars keep their idle loops (Redo idle on a card makes one again)." : "Saved");
           TABS.avatars();   // idle loops may render again: show their progress
         }) }, "Save")));
     }
@@ -665,7 +667,8 @@ const TABS = {
               ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
-            h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
+            h("button", { title: a.idle_engine ? `The idle loop was made by ${a.idle_engine}. Make it again with the renderer in use.` : "Make the idle loop again",
+              onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
             h("button", { title: "Choose the part of the picture the talking face covers",
               onclick: (e) => busy(e.target, () => editFaceArea(a, () => { clearInterval(timer); draw(); timer = setInterval(async () => { if (!(await draw())) clearInterval(timer); }, 4000); })) },
               a.face_area ? "Face area *" : "Face area"),
@@ -679,6 +682,7 @@ const TABS = {
               h("button", { class: "icon small", title: "Move earlier", disabled: i === 0, onclick: () => move(i, -1) }, "\u25c0"),
               h("button", { class: "icon small", title: "Move later", disabled: i === items.length - 1, onclick: () => move(i, 1) }, "\u25b6")),
             h("strong", { class: "grow" }, a.name),
+            a.idle_engine && pill === "ok" ? h("span", { class: "pill", title: `This idle loop was made by ${a.idle_engine}; Redo idle (in Settings) makes it with the renderer in use.` }, `idle: ${a.idle_engine}`) : null,
             h("span", { class: "pill " + pill }, pillText)),
           settings);
       }));
