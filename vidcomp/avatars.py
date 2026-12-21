@@ -96,6 +96,7 @@ AURA = EngineProcess(
                     # (8-bit math only pays off compiled: torch.compile fuses its extra steps)
                     + (["--int8-math"] if _aura_cfg().get("int8", True) and _aura_cfg().get("compile", True)
                        and _aura_cfg().get("int8_math", True) else [])
+                    + ([] if _aura_cfg().get("int8_rotate", True) else ["--no-rotate"])
                     + ["--min-steps", str(_aura_cfg().get("min_steps", 3))]
                     + ([] if _aura_cfg().get("full_frame", True) else ["--crop-only"])
                     + (["--audio-cpu"] if gpu.saver() else []),

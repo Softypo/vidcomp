@@ -208,7 +208,9 @@ is made. *Attention: SageAttention* (experimental) computes attention, the large
 kernels. *8-bit math* (on by default, with the 8-bit model and *Compile*) also runs the model's large
 multiplications on the GPU's 8-bit integer units, after rotating the inputs as ConvRot does to keep them accurate:
 the model about 1.5 times faster on an RTX 3060 (5.9 s per chunk instead of 9.0), the face the same to the eye
-(36 dB against full precision, 38 without it). *When a clip would be late* (default: use 3 steps where needed) lets AURA trade a little sharpness for
+(36 dB against full precision, 38 without it). *Rotation* can be turned off: about 5% faster, about 2 dB further
+from full precision (each layer's error 5-7% instead of about 1.3%; no visible difference on the faces tested).
+*When a clip would be late* (default: use 3 steps where needed) lets AURA trade a little sharpness for
 time: the app tells it how long the clips already queued will play, and it makes the seconds that would not be
 ready in time with fewer steps, instead of pausing between phrases. Its
 video decoder needs about 6 GB of working memory on top of the model; on cards that lack it, the model and its

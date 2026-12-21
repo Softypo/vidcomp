@@ -291,17 +291,21 @@ class Int8Linear(torch.nn.Module):
     the few very large input values over their group, so 8 bits resolve the rest (about 1.2% error
     per layer instead of 5% without it). The rotation is orthogonal, so the result is unchanged."""
 
-    def __init__(self, n_in: int, n_out: int, bias: bool = True, math: bool = False):
+    def __init__(self, n_in: int, n_out: int, bias: bool = True, math: bool = False, rotate: bool = True):
         super().__init__()
         self.in_features, self.out_features = n_in, n_out
-        self.math = bool(math) and n_in % 256 == 0 and n_out % 8 == 0
+        # rotate=False (--no-rotate): skips the rotation, about 5% faster overall, about 2 dB further from
+        # full precision on a whole clip (each layer's error 5-7% instead of 1.1-1.4%; RTX 3060)
+        self.rotate = bool(rotate) and n_in % 256 == 0
+        self.math = bool(math) and n_in % (256 if self.rotate else 8) == 0 and n_out % 8 == 0
+        self.rotate = self.rotate and self.math
         self.register_buffer("qweight", torch.empty(n_out, n_in, dtype=torch.int8))
         self.register_buffer("scale", torch.empty(n_out, 1, dtype=torch.float32))
         self.bias = torch.nn.Parameter(torch.empty(n_out, dtype=torch.bfloat16)) if bias else None
 
     def quantize(self, w: torch.Tensor):
         w = w.float()
-        if self.math:
+        if self.rotate:
             w = (w.view(w.shape[0], -1, 256) @ _hadamard(w.device, torch.float32)).view(w.shape)
         scale = w.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
         return (w / scale).round_().clamp_(-127, 127).to(torch.int8), scale
@@ -314,7 +318,8 @@ class Int8Linear(torch.nn.Module):
             return F.linear(x, w, self.bias)
         shape, n = x.shape, x.shape[-1]
         x = x.reshape(-1, n).to(torch.bfloat16)
-        x = (x.view(-1, n // 256, 256) @ _hadamard(x.device, torch.bfloat16)).view(-1, n)
+        if self.rotate:
+            x = (x.view(-1, n // 256, 256) @ _hadamard(x.device, torch.bfloat16)).view(-1, n)
         if x.shape[0] > 16:            # (the int8 multiply needs more than 16 rows)
             a = x.abs().amax(dim=-1, keepdim=True).float().clamp_min(1e-5) / 127
             xq = (x.float() / a).round_().clamp_(-127, 127).to(torch.int8)
@@ -439,7 +444,7 @@ def video_rate(feat: torch.Tensor, fps: int, n: int) -> torch.Tensor:
 
 class Aura:
     def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False,
-                 kv8=False, light_decoder=False, sage=False, int8_math=False, min_steps=None):
+                 kv8=False, light_decoder=False, sage=False, int8_math=False, min_steps=None, rotate=True):
         from aura.configs import CONFIGS
         from aura.model import AuraDiT
         from aura.pipeline import FlowSchedule
@@ -469,7 +474,7 @@ class Aura:
                     if isinstance(mod, torch.nn.Linear) and QUANT_LAYERS.match(name):
                         parent, attr = name.rsplit(".", 1)
                         setattr(self.model.get_submodule(parent), attr,
-                                Int8Linear(mod.in_features, mod.out_features, mod.bias is not None, int8_math))
+                                Int8Linear(mod.in_features, mod.out_features, mod.bias is not None, int8_math, rotate))
                         quant.add(name)
         state = {}
         with safe_open(os.path.join(CK, ckpt), "pt", device="cuda") as f:     # one tensor at a time
@@ -540,7 +545,8 @@ class Aura:
         elif light_decoder:
             log("the light video decoder is not installed (setup_tasks.py aura-taehv): using the full one")
         self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps"
-                        + ((", 8-bit math" if int8_math else ", 8-bit") if quant else "")
+                        + (((", 8-bit math" + ("" if rotate else " (not rotated)")) if int8_math else ", 8-bit")
+                           if quant else "")
                         + (", 8-bit KV cache" if kv8 else "") + (", light decoder" if self.tae is not None else "")
                         + (", SageAttention" if self.sage else "")
                         + (", compiled" if compile_model else "")
@@ -955,7 +961,7 @@ def _check_installed(size):
 
 def _make(args) -> Aura:
     return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8, args.kv8,
-                args.light_decoder, args.sage, args.int8_math, args.min_steps)
+                args.light_decoder, args.sage, args.int8_math, args.min_steps, not args.no_rotate)
 
 
 def _load(args):
@@ -1016,6 +1022,8 @@ def main():
                     help="keep the model's big layers as 8-bit integers: about half the model's GPU memory")
     ap.add_argument("--min-steps", type=int, default=None, choices=[2, 3, 4],
                     help="adaptive steps: the fewest steps a chunk may use when its clip would be late")
+    ap.add_argument("--no-rotate", action="store_true",
+                    help="with --int8-math: skip the rotation (about 5%% faster, a little less accurate)")
     ap.add_argument("--int8-math", action="store_true",
                     help="with --int8, multiply in 8 bits too (rotated inputs): faster on RTX 30/40 cards")
     ap.add_argument("--kv8", action="store_true", help="keep the KV cache as 8-bit integers: half its GPU memory")

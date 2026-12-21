@@ -165,6 +165,7 @@ avatar:
     light_decoder: false # true = TAEHV decodes the video: ~0.7 GB instead of ~6 GB, ~20x faster, a little softer
     sage: false          # true = SageAttention (8-bit attention kernels): faster; experimental
     int8_math: true      # with int8 and compile: multiply in 8 bits too (the model ~1.5x faster)
+    int8_rotate: true    # with int8_math: rotate first (more accurate); false = ~5% faster, ~2 dB less exact
     min_steps: 3         # adaptive steps: a clip that would be late uses down to this many (= steps: never)
 
 memory:
