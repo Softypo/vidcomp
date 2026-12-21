@@ -4,6 +4,9 @@ Two renderers share one HTTP interface (/health, /render, /idle, /prepare,
 /prefetch), each in its own engine folder and venv:
   ditto      DITTO (always installed): sharp, keeps the original picture
   flashhead  SoulX-FlashHead Lite (optional install): livelier face, 512x512
+  aura       Kyutai AURA (optional install): 576 px (AURA-1.3B) or 720p (AURA-5B)
+FlashHead and AURA animate a box around the face and blend it back into the
+picture ("boxed" renderers); DITTO animates the picture itself.
 Settings > Avatars picks one (config avatar.engine). Idle loops are kept per
 renderer, so switching back and forth does not re-render them.
 
@@ -43,6 +46,23 @@ def _fh_cfg():
     return _cfg().get("flashhead") or {}
 
 
+def _aura_cfg():
+    return _cfg().get("aura") or {}
+
+
+def aura_model() -> str:
+    m = str(_aura_cfg().get("model", "1.3b")).lower()
+    return m if m in ("1.3b", "5b") else "1.3b"
+
+
+def aura_has(model: str) -> bool:
+    """The AURA model's files are downloaded (the 5B one is a separate, optional download)."""
+    ck = os.path.join(paths.ENGINES, "aura", "checkpoints")
+    need = [f"aura-{model}.safetensors"] + (["Wan2.2_VAE.pth", os.path.join("wav2vec2-large-xlsr-53-english", "model.safetensors")]
+                                           if model == "5b" else ["Wan2.1_VAE.pth"])
+    return all(os.path.isfile(os.path.join(ck, f)) for f in need)
+
+
 DITTO = EngineProcess(
     "ditto", "ditto_server.py",
     args_fn=lambda: ["--port", str(_cfg().get("port", 8902)), "--decoder", str(_cfg().get("decoder", "auto")),
@@ -63,8 +83,40 @@ FLASHHEAD = EngineProcess(
     start_timeout=1800,  # first start compiles the model for this GPU
 )
 
-PROCS = {"ditto": DITTO, "flashhead": FLASHHEAD}
-LABELS = {"ditto": "DITTO", "flashhead": "FlashHead Lite"}
+AURA = EngineProcess(
+    "aura", "aura_server.py",
+    args_fn=lambda: ["--port", str(_aura_cfg().get("port", 8904)), "--warmup", _warmup_image(),
+                     "--model", aura_model(), "--steps", str(_aura_cfg().get("steps", 4))]
+                    + ([] if _aura_cfg().get("compile", True) else ["--no-compile"])
+                    + ([] if _aura_cfg().get("full_frame", True) else ["--crop-only"])
+                    + (["--audio-cpu"] if gpu.saver() else []),
+    port_fn=lambda: int(_aura_cfg().get("port", 8904)),
+    start_timeout=1800,  # first start compiles the model for this GPU
+)
+
+PROCS = {"ditto": DITTO, "flashhead": FLASHHEAD, "aura": AURA}
+LABELS = {"ditto": "DITTO", "flashhead": "FlashHead Lite", "aura": "AURA"}
+BOXED = ("flashhead", "aura")   # animate a box around the face, blended back into the picture
+
+
+def label(eng: str) -> str:
+    return f"AURA-{aura_model().upper()}" if eng == "aura" else LABELS[eng]
+
+
+_UNLOADED = {"on": False}     # the user unloaded the renderer (Settings > Status); the next reply loads it
+
+
+def unload():
+    """Stop the avatar renderer to free its GPU memory, until the next reply (or load())."""
+    _UNLOADED["on"] = True
+    PROCS[engine()].stop()
+    log.info(f"avatar renderer unloaded: {label(engine())}")
+
+
+def load():
+    _UNLOADED["on"] = False
+    p = PROCS[engine()]
+    threading.Thread(target=lambda: p.ensure(wait=False), daemon=True).start()
 
 
 def wanted_engine() -> str:
@@ -72,10 +124,15 @@ def wanted_engine() -> str:
     return e if e in PROCS else "ditto"
 
 
+def usable(e: str) -> bool:
+    """Installed, with its models (for AURA: the chosen model's files)."""
+    return PROCS[e].installed() and (e != "aura" or aura_has(aura_model()))
+
+
 def engine() -> str:
     """The renderer in use: the chosen one, or DITTO if that is not installed."""
     e = wanted_engine()
-    return e if PROCS[e].installed() else "ditto"
+    return e if usable(e) else "ditto"
 
 
 def proc() -> EngineProcess:
@@ -266,6 +323,56 @@ def face_area(m: dict) -> list[int] | None:
     return [int(v) for v in a] if isinstance(a, list) and len(a) == 4 else None
 
 
+# AURA's training sizes, {height / width: (height, width)} (engines/aura/src/aura/configs.py)
+AURA_BUCKETS = {
+    "1.3b": {0.67: (512, 768), 1.00: (576, 576)},
+    "5b": {0.22: (448, 2048), 0.29: (512, 1792), 0.36: (576, 1600), 0.45: (640, 1408), 0.55: (704, 1280),
+           0.63: (768, 1216), 0.76: (832, 1088), 0.88: (896, 1024), 1.00: (960, 960), 1.14: (1024, 896),
+           1.31: (1088, 832), 1.50: (1152, 768), 1.58: (1216, 768), 1.82: (1280, 704), 1.91: (1344, 704),
+           2.20: (1408, 640), 2.30: (1472, 640), 2.67: (1536, 576), 2.89: (1664, 576), 3.62: (1856, 512),
+           3.75: (1920, 512)},
+}
+
+
+def aura_box(W: int, H: int, face, area=None, model: str | None = None) -> list[int]:
+    """AURA's box (mirrors pick_box in engines/aura/aura_server.py), and the size it is made at."""
+    import math
+    buckets = AURA_BUCKETS[model or aura_model()]
+    if area:
+        ax, ay, aw, ah = area
+        ratio = min(buckets, key=lambda r: abs(math.log(r) - math.log(ah / aw)))
+        gh, gw = buckets[ratio]
+        r = gh / gw
+        bw, bh = (aw, aw * r) if ah / aw < r else (ah / r, ah)
+        cx, cy, bias = ax + aw / 2, ay + ah / 2, 0.5
+    else:
+        gh, gw = buckets[min(buckets, key=lambda r: abs(r - 1.0))]
+        short = min(W, H)
+        if face:
+            fx, fy, fw, fh = face
+            side = min(short, max(fw * 3.0, short * 0.45))
+            cx, cy, bias = fx + fw / 2, fy + fh / 2, 0.45
+        else:
+            side = short
+            cx, cy, bias = W / 2, side / 2 + (H - side) * 0.25, 0.5
+        bw = bh = side
+    s = min(1.0, W / bw, H / bh)
+    bw, bh = max(16, int(round(bw * s))), max(16, int(round(bh * s)))
+    left = int(round(max(0, min(W - bw, cx - bw / 2))))
+    top = int(round(max(0, min(H - bh, cy - bh * bias))))
+    return [left, top, bw, bh, gw, gh]
+
+
+def engine_box(eng: str, W: int, H: int, face, area=None) -> list[int] | None:
+    """The box a boxed renderer animates: [left, top, width, height, made at width, made at height]."""
+    if eng == "aura":
+        return aura_box(W, H, face, area)
+    if eng == "flashhead":
+        size = int(_fh_cfg().get("size", 512))
+        return _fh_square(W, H, face, area) + [size, size]
+    return None
+
+
 def _fh_square(W: int, H: int, face, area=None) -> list[int]:
     """FlashHead's square (mirrors face_box in engines/flashhead/flashhead_server.py)."""
     short = min(W, H)
@@ -292,7 +399,7 @@ def area_info(aid: str) -> dict:
     img = Image.open(image_path(aid)).convert("RGB")
     f = face(aid)
     auto = _auto_area(img, f, eng, idle_path(aid, eng) if os.path.isfile(idle_path(aid, eng)) else None)
-    return {"size": list(img.size), "face": f, "area": face_area(m), "auto": auto, "engine": eng,
+    return {"size": list(img.size), "face": f, "area": face_area(m), "auto": auto, "engine": eng, **_box_info(eng),
             "image_url": f"/data/avatars/{aid}/image.png?v={int(os.path.getmtime(image_path(aid)))}"}
 
 
@@ -317,16 +424,25 @@ def preview_area(src_path: str) -> dict:
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=88)
     eng = engine()
-    return {"size": list(img.size), "face": f, "area": None, "auto": _auto_area(img, f, eng), "engine": eng,
+    return {"size": list(img.size), "face": f, "area": None, "auto": _auto_area(img, f, eng), "engine": eng, **_box_info(eng),
             "image_url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+def _box_info(eng: str) -> dict:
+    """For the face area editor: how the renderer makes its box (it draws the box live)."""
+    if eng == "aura":
+        return {"label": label(eng), "buckets": [[r, gh, gw] for r, (gh, gw) in AURA_BUCKETS[aura_model()].items()]}
+    if eng == "flashhead":
+        return {"label": label(eng), "made_at": int(_fh_cfg().get("size", 512))}
+    return {"label": label(eng)}
 
 
 def _auto_area(img, f, eng: str, idle: str | None = None) -> list[int] | None:
     """The area the renderer uses when none is drawn."""
     W, H = img.size
     auto = None
-    if eng == "flashhead":
-        auto = _fh_square(W, H, f)
+    if eng in BOXED:
+        auto = engine_box(eng, W, H, f)[:4]
     else:   # DITTO: what its idle loop moves, plus the head around the face (as the body loop uses it)
         try:
             ch = body.analyse(img, idle, f)
@@ -394,14 +510,16 @@ def _idle_sig(eng: str) -> str:
     if eng == "flashhead":
         f = _fh_cfg()
         return f"full={bool(f.get('full_frame', True))},up={bool(f.get('upscale', False))}"
+    if eng == "aura":
+        return f"full={bool(_aura_cfg().get('full_frame', True))},model={aura_model()}"
     return ""
 
 
 def _idle_fresh(aid: str, eng: str, m: dict) -> bool:
     if not (os.path.isfile(idle_path(aid, eng)) and m.get(f"idle_sig_{eng}", "") == _idle_sig(eng)):
         return False
-    # FlashHead animates a square around the face: a loop made for another face position or area is out of date
-    return eng != "flashhead" or ((m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face"))
+    # FlashHead and AURA animate a box around the face: a loop made for another face position or area is out of date
+    return eng not in BOXED or ((m.get("face_v") != FACE_VERSION or m.get(f"idle_face_{eng}") == m.get("face"))
                                   and m.get(f"idle_area_{eng}") == face_area(m))
 
 
@@ -586,8 +704,8 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
         m["body_seed"] = int(m.get("body_seed", 1)) + 1
         rebody = True
     _save_meta(aid, m)
-    if rearea:   # FlashHead animates a new square: a new idle loop (then the body loop); DITTO: the body loop
-        if engine() == "flashhead":
+    if rearea:   # FlashHead and AURA animate a new box: a new idle loop (then the body loop); DITTO: the body loop
+        if engine() in BOXED:
             queue_idle(aid)
         else:
             rebody = True
@@ -859,12 +977,16 @@ def status() -> dict:
     eng = engine()
     p = PROCS[eng]
     h = p.health() if p.running() else None
-    return {"engine": eng, "label": LABELS[eng], "wanted": wanted_engine(),
+    return {"engine": eng, "label": label(eng), "wanted": wanted_engine(),
+            "realtime_fps": (h or {}).get("realtime_fps") or 25,
             "installed": p.installed(), "running": p.running(),
             "ready": bool(h and h.get("ok")), "loading": bool(h and h.get("loading")) or (p.running() and not h),
             "error": (h or {}).get("error") or p.error, "decoder": (h or {}).get("decoder"),
+            "unloaded": _UNLOADED["on"] and not p.running(),
             "fps": (h or {}).get("fps", 0.0), "gpu": (h or {}).get("gpu"),
-            "engines": {n: {"label": LABELS[n], "installed": q.installed()} for n, q in PROCS.items()},
+            "engines": {n: {"label": LABELS[n], "installed": q.installed() and (n != "aura" or aura_has("1.3b"))}
+                        for n, q in PROCS.items()},
+            "aura": {"model": aura_model(), "has_1.3b": aura_has("1.3b"), "has_5b": aura_has("5b")},
             "motion_installed": motion_installed()}
 
 
@@ -896,6 +1018,7 @@ def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dic
     (FlashHead then continues the motion from where that clip ended)."""
     eng = engine()
     p = PROCS[eng]
+    _UNLOADED["on"] = False
     p.ensure(wait=True)
     a = get(aid) or (list_all() or [None])[0]
     if a is None:

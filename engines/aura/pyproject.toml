@@ -1,0 +1,39 @@
+[project]
+name = "vidcomp-aura"
+version = "0.1.0"
+description = "Kyutai AURA talking-head avatar server for vidcomp (optional alternative to DITTO)"
+requires-python = "==3.12.*"
+dependencies = [
+  # AURA pins torch below 2.9: 2.9 runs the VAE's bf16 conv3d on a slow non-cuDNN kernel
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  # torch.compile on Windows (bundles its own C compiler; no Visual Studio needed)
+  "triton-windows>=3.4,<3.5",
+  "numpy>=2.0,<2.3",
+  "einops",
+  "safetensors",
+  "transformers>=4.49,<5",
+  "ftfy",
+  "regex",
+  "librosa==0.11.0",
+  "soundfile",
+  "moshi==0.2.13",
+  "imageio",
+  "imageio-ffmpeg",
+  "pillow",
+  "opencv-python-headless>=4.10,<5",
+  "fastapi",
+  "uvicorn",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

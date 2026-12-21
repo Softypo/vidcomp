@@ -181,7 +181,7 @@ async function pollStatus() {
     const s = d.avatar;
     state.avatarReady = s.ready;
     const boot = $("boot");
-    if (s.ready || !state.video) {
+    if (s.ready || s.unloaded || !state.video) {   // unloaded on purpose: the idle loop keeps playing
       boot.classList.add("hidden");
     } else {
       boot.classList.remove("hidden");

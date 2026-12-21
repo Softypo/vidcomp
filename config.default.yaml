@@ -136,6 +136,10 @@ avatar:
   #   ditto      sharp (up to 1024 px), keeps the whole picture, ~4 GB of GPU memory
   #   flashhead  SoulX-FlashHead Lite: livelier mouth and blinks, softer face (animated at
   #              512 px), ~6 GB; optional install (Settings > Status), best on RTX 40xx/50xx
+  #   aura       Kyutai AURA: natural head and face motion, good with drawn/anime characters;
+  #              576 px (AURA-1.3B, ~10 GB) or up to 960 px (AURA-5B, ~18 GB); optional install;
+  #              renders below real time even on an RTX 4090. Non-commercial weights.
+  # Only one renderer runs at a time.
   engine: ditto
   idle_seconds: 8
   # DITTO
@@ -150,6 +154,12 @@ avatar:
     full_frame: true     # true = the whole picture, like DITTO | false = only the animated square (512x512)
     upscale: false       # true = sharpen the face to the picture's resolution with AI upscaling
                          #   (Real-ESRGAN; about 60 ms more per frame on an RTX 3060, ~20 ms on an RTX 4090)
+  aura:
+    port: 8904
+    model: 1.3b          # 1.3b (576 px, 16 frames/s) | 5b (up to 960 px, 25 frames/s; separate 27 GB download)
+    steps: 4             # 4 | 2 (about 1.6x faster, nearly the same look)
+    compile: true        # faster; the very first start compiles for a few minutes
+    full_frame: true     # true = the whole picture, like DITTO | false = only the animated box
 
 memory:
   enabled: true

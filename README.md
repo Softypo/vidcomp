@@ -3,8 +3,9 @@
 A voice assistant with a talking face that runs on your own Windows PC. You talk (or type), it answers out
 loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
 
-- **Talking avatar** from a single photo or drawing, running on your NVIDIA GPU. Choose between two renderers:
-  DITTO (sharp, keeps the whole picture) and the optional FlashHead (livelier face with natural blinks).
+- **Talking avatar** from a single photo or drawing, running on your NVIDIA GPU. Choose between three renderers:
+  DITTO (sharp, keeps the whole picture), and the optional FlashHead (livelier face with natural blinks) and AURA
+  (natural head and face motion, good with drawn and anime characters, but slower).
 - **Speech recognition** with Whisper, running locally.
 - **Any language model** with an OpenAI-compatible API: LM Studio, Ollama, OpenAI, OpenRouter, Groq and others.
   The assistant can search the web, read pages, check the weather and remember things about you.
@@ -27,7 +28,7 @@ Inspired by [Yvette](https://github.com/MartinForsterNL/Yvette), with the remote
 |---|---|
 | System | Windows 10 (1809+) or Windows 11, 64-bit |
 | GPU | NVIDIA RTX 20xx / GTX 16xx or newer with 6 GB+ memory (8 GB+ recommended) and a current [driver](https://www.nvidia.com/drivers) |
-| Disk | about 15 GB (plus 6 GB with OmniVoice, 8 GB with FlashHead) |
+| Disk | about 15 GB (plus 6 GB with OmniVoice, 8 GB with FlashHead, 10 GB with AURA) |
 | Internet | for the installation; afterwards only for cloud voices, cloud models and web search |
 
 No administrator rights are needed. Everything is installed inside the vidcomp folder.
@@ -55,7 +56,8 @@ The installer does the following:
 If something fails, fix the reported problem and run `install.bat` again. Finished steps are skipped. Running it
 again later is also how to repair or update an installation.
 
-Command-line options: `install.bat -OmniVoice` and `-FlashHead` (add them without asking), `-Unattended` (no questions),
+Command-line options: `install.bat -OmniVoice` and `-FlashHead` (add them without asking), `-Aura` and `-Aura5B`
+(add AURA, and its larger model; the installer does not ask about these), `-Unattended` (no questions),
 `-NoShortcut`, `-NoStart`.
 
 ## Set up a language model
@@ -166,21 +168,35 @@ Add any portrait (photo, painting, drawing or anime, face clearly visible, looki
 *Settings > Avatars*. vidcomp finds the face with a small detector that also knows anime and cartoon faces
 (44 MB, downloaded at install or on first use), renders a short idle loop once, then animates each reply.
 
-Two renderers can animate the face. Choose one under *Settings > Avatars > Renderer*:
+Three renderers can animate the face. Choose one under *Settings > Avatars > Renderer*; only the chosen one runs
+(switching stops the other and frees its GPU memory):
 
-| | DITTO (default) | FlashHead Lite (optional) |
-|---|---|---|
-| Picture | the whole image, up to 1024 px | the whole image too; the face is animated at 512 px, so it is softer unless AI upscaling is on |
-| Face | steady, mostly keeps the expression of the photo | more mouth shapes, natural blinks |
-| GPU memory | about 4 GB | about 6 GB |
-| Speed on an RTX 3060 | about 16 frames/s (25 with half frame rate) | about 15-18 frames/s, about 9 with AI upscaling |
-| Head movement setting | yes | no |
+| | DITTO (default) | FlashHead Lite (optional) | AURA-1.3B (optional) |
+|---|---|---|---|
+| Picture | the whole image, up to 1024 px | the whole image too; the face is animated at 512 px, so it is softer unless AI upscaling is on | the whole image too; the face is animated at 576 px |
+| Face | steady, mostly keeps the expression of the photo | more mouth shapes, natural blinks | natural head movement, expressive mouth, blinks; often the best with drawn and anime faces |
+| GPU memory | about 4 GB | about 6 GB | about 8-10 GB (less on smaller cards, see below) |
+| Speed on an RTX 3060 | about 16 frames/s (25 with half frame rate) | about 15-18 frames/s, about 9 with AI upscaling | about 1.1 frames/s, 1.7 with 2 steps (real time is 16) |
+| Head movement setting | yes | no | no |
 
-Real time is 25 frames/s; a slower GPU still works, but each sentence takes longer to start. FlashHead is a
+Real time is 25 frames/s (AURA: 16); a slower GPU still works, but each sentence takes longer to start. FlashHead is a
 1.3B-parameter video model ([SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead)); install it from
 *Settings > Status* (about 8 GB) or with `install.bat -FlashHead`. Its very first start compiles it for your GPU,
 which takes a few minutes; later starts take about a minute. Switching renderers renders each avatar's idle loop
 once for the new one; vidcomp keeps both sets, so switching back is instant.
+
+**AURA** is [Kyutai's AURA](https://github.com/kyutai-labs/aura), a streaming speech-to-video model (Wan 2.1
+video model, distilled to 4 steps per second of video). Install it from *Settings > Status* (about 10 GB) or with
+`install.bat -Aura`. It is slow on most cards: on an RTX 3060 one second of video takes about 14 seconds with the
+default settings, and about 9 with *Denoising steps: 2*, which looks nearly the same. An RTX 4090 should be roughly
+five times faster (an estimate from the cards' compute, not measured), still below real time, so replies start
+later and longer replies pause between clips. Its
+video decoder needs about 6 GB of working memory on top of the model; on cards that lack it, the model and its
+cache wait in system memory while each second of video decodes (about half a second more each time). With a large
+language model on the same card it may not fit at all; *Settings > Status* shows the memory.
+AURA-5B is a larger, optional model (*Download AURA-5B* on the Status page, 27 GB, kept as 16 GB): up to 960 px at
+25 frames/s, but it needs a 24 GB card with nothing else on it and renders many times slower than real time.
+AURA's models are for non-commercial use only (AURA-1.3B: CC BY-NC 4.0; AURA-5B: Snap Inc. non-commercial license).
 
 FlashHead animates a square around the face and blends it back into the picture, so clips keep the avatar's own
 size and shape, like DITTO's (or choose *Picture: only the animated square*). The model only works well at
@@ -239,18 +255,19 @@ over simple*, changing its strength or the face area also makes new frames, beca
 model or FlashHead holds much of the GPU, the first loop may take several minutes. AI-made loops can change small
 details (a necklace, a fold of clothing) a little; the face itself always comes from the face renderer. Simple's
 warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
-FlashHead, everything inside its face square stays still, so a close-up portrait gets little body movement.
+FlashHead or AURA, everything inside its face box stays still, so a close-up portrait gets little body movement.
 
 **Face area.** The *Face area* button on an avatar's card (or on the *Add an avatar* form, to set it before
 uploading: choose the image first) shows the picture with a box: inside it the talking face
 video plays, outside it the body loop moves. By default vidcomp chooses it (DITTO: the head as its idle loop moves
-it; FlashHead: a square about three face widths wide, which on half-body pictures takes much of the chest). Drag
+it; FlashHead and AURA: a square about three face widths wide, which on half-body pictures takes much of the chest). Drag
 the box, resize it from its handles, or draw a new one; it must contain the face (dotted outline). *Automatic*
-goes back to vidcomp's choice; a card whose area you set says *Face area \**. With FlashHead the box also decides what
-it animates: the smallest square around the box (dashed), made at 512 x 512 and shown only inside the box. A
-smaller square gives a larger, sharper face, and the head and expression move a little more; if hair or a hand
+goes back to vidcomp's choice; a card whose area you set says *Face area \**. With FlashHead and AURA the box also
+decides what they animate: the smallest box of the model's shape around it (dashed; FlashHead: a square made at
+512 x 512; AURA-1.3B: a square at 576 x 576 or a wide box at 768 x 512), shown only inside your box. A
+smaller box gives a larger, sharper face, and the head and expression move a little more; if hair or a hand
 crosses the edge of a very tight box, its movement is cut off there. Saving renders the body loop again (with
-FlashHead, the idle loop too). With a drawn area the body moves right up to the box's edge (an automatic area keeps a wider still band
+FlashHead and AURA, the idle loop too). With a drawn area the body moves right up to the box's edge (an automatic area keeps a wider still band
 around it, since it is only an estimate of what the renderer moves). A drawn area also applies without a body loop (body movement *Off*, or while its
 loop is being made): the talking face shows only inside the box, and the rest of the picture stays still.
 
@@ -277,6 +294,9 @@ model runs on the processor and replies are several times slower. To fix that, l
 smaller model, or click *Reload model*. A model that was loaded before vidcomp started may have taken memory the
 avatar now needs; reloading it fixes that. *Unload model* frees its memory at once (for a game, say, or another
 AI program); it loads again by itself on your next message, or with *Load model*. These buttons work with Ollama.
+The avatar renderer's card has an *Unload* button too: it frees the renderer's GPU memory at once, the avatar's
+idle loop keeps playing, and the renderer loads again with the next reply (which then takes a little longer to
+start) or with *Load now*.
 
 Optional Ollama settings that save more memory: set the Windows environment variables `OLLAMA_FLASH_ATTENTION=1`
 and `OLLAMA_KV_CACHE_TYPE=q8_0`, then restart Ollama. Both make the context use less memory.
@@ -288,8 +308,8 @@ after you finish speaking, not counting the language model's own time. While it 
 background, in pieces sized to the renderer's measured speed: each piece gets as much text as can be rendered before
 the clips already waiting have played, so the face does not freeze between clips. The pieces start short (a
 sentence may be split at a comma) and grow as the renderer gets ahead. The speed is learned from the first reply
-after a start, so that one may still pause once. A renderer slower than real time (FlashHead on a smaller GPU)
-pauses briefly between clips; DITTO or a smaller FlashHead size avoids that.
+after a start, so that one may still pause once. A renderer slower than real time (FlashHead on a smaller GPU,
+AURA on most) pauses between clips; DITTO avoids that.
 
 ### Other devices
 
@@ -347,9 +367,10 @@ folder and the two shortcuts. To keep your characters and settings, copy `data\`
   message without the picture.
 - **Company networks:** vidcomp uses the Windows certificate store and the Windows proxy setting, so it usually
   works behind company proxies and TLS inspection without changes.
-- **FlashHead does not start or is very slow:** see `data\logs\flashhead.log`. Set *Settings > Avatars > Compile
-  for this GPU* to *Off* to rule out the compiler, or switch back to DITTO.
-- Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `flashhead.log`, `omnivoice.log`, `install.log`).
+- **FlashHead or AURA does not start or is very slow:** see `data\logs\flashhead.log` or `data\logs\aura.log`
+  (AURA logs how much GPU memory it found and whether it has to move things to system memory). Set *Settings >
+  Avatars > Compile for this GPU* to *Off* to rule out the compiler, or switch back to DITTO.
+- Logs are in `data\logs\` (`vidcomp.log`, `ditto.log`, `flashhead.log`, `aura.log`, `omnivoice.log`, `install.log`).
 
 ## Publishing and updating
 

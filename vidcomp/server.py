@@ -512,7 +512,7 @@ async def save_settings(request: Request):
     stt_changed = merged.get("stt") != old.get("stt")
     engine_before = avatars.engine()
     ma, oa = merged.get("avatar") or {}, old.get("avatar") or {}
-    avatar_changed = any(ma.get(k) != oa.get(k) for k in ("port", "decoder", "flashhead"))
+    avatar_changed = any(ma.get(k) != oa.get(k) for k in ("port", "decoder", "flashhead", "aura"))
     config.save(merged)
     _voice_cache.clear()
     if stt_changed:
@@ -627,14 +627,29 @@ def status():
                       "install": _install_jobs.get("omnivoice")},
         "flashhead": {"installed": avatars.FLASHHEAD.installed(), "in_use": avatars.engine() == "flashhead",
                       "install": _install_jobs.get("flashhead")},
+        "aura": {"installed": avatars.AURA.installed() and avatars.aura_has("1.3b"),
+                 "has_5b": avatars.aura_has("5b"), "in_use": avatars.engine() == "aura",
+                 "install": _install_jobs.get("aura"), "install_5b": _install_jobs.get("aura5b")},
         "motion": {"installed": avatars.motion_installed(), "install": _install_jobs.get("motion")},
         "logs": list(RING)[-80:],
     }
 
 
+@app.post("/api/avatar/unload")
+def avatar_unload():
+    avatars.unload()
+    return avatars.status()
+
+
+@app.post("/api/avatar/load")
+def avatar_load():
+    avatars.load()
+    return avatars.status()
+
+
 @app.post("/api/engines/{name}/restart")
 def engine_restart(name: str):
-    proc = {"ditto": avatars.DITTO, "flashhead": avatars.FLASHHEAD, "omnivoice": OMNI_PROC}.get(name)
+    proc = {**avatars.PROCS, "omnivoice": OMNI_PROC}.get(name)
     if not proc:
         raise HTTPException(404, "unknown engine")
     proc.stop()
@@ -644,7 +659,7 @@ def engine_restart(name: str):
 
 @app.post("/api/engines/{name}/stop")
 def engine_stop(name: str):
-    proc = {"ditto": avatars.DITTO, "flashhead": avatars.FLASHHEAD, "omnivoice": OMNI_PROC}.get(name)
+    proc = {**avatars.PROCS, "omnivoice": OMNI_PROC}.get(name)
     if proc:
         proc.stop()
     return {"ok": True}
@@ -660,6 +675,12 @@ def _install_steps(name: str) -> list[tuple[str, list[str]]]:
     sync = [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, name)]
     if name == "omnivoice":
         return [("Installing OmniVoice", sync)]
+    if name == "aura":
+        return [("Downloading the AURA source", setup + ["aura-src"]),
+                ("Installing the AURA packages", [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, "aura")]),
+                ("Downloading AURA-1.3B (about 7 GB)", setup + ["aura-models", "1.3b"])]
+    if name == "aura5b":
+        return [("Downloading AURA-5B (about 27 GB, kept as 16 GB)", setup + ["aura-models", "5b"])]
     if name == "motion":
         return [("Installing the AI movement packages", sync),
                 ("Downloading the AI movement model (about 6 GB)", setup + ["motion-model"])]
@@ -673,6 +694,8 @@ _INSTALL_DONE = {
     "flashhead": "Installed. Choose FlashHead in Settings > Avatars; its first start compiles it for your GPU "
                  "(a few minutes).",
     "motion": "Installed. Choose an AI body movement style for an avatar in Settings > Avatars.",
+    "aura": "Installed. Choose AURA in Settings > Avatars; its first start compiles it for your GPU (a few minutes).",
+    "aura5b": "AURA-5B is ready. Choose it in Settings > Avatars (Renderer: AURA, then Model: AURA-5B).",
 }
 
 

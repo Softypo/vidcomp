@@ -7,12 +7,16 @@
 #   install.bat                 normal install (asks about optional parts)
 #   install.bat -OmniVoice      also install OmniVoice (voice cloning)
 #   install.bat -FlashHead      also install FlashHead (alternative avatar renderer)
+#   install.bat -Aura           also install AURA (alternative avatar renderer, Kyutai AURA-1.3B)
+#   install.bat -Aura5B         also download AURA-5B (implies -Aura; about 27 GB more)
 #   install.bat -BodyAI         also install AI body movement (LTX-Video, 6 GB)
 #   install.bat -Unattended     no questions (optional parts skipped unless named)
 
 param(
     [switch]$OmniVoice,
     [switch]$FlashHead,
+    [switch]$Aura,
+    [switch]$Aura5B,
     [switch]$BodyAI,
     [switch]$Unattended,
     [switch]$NoShortcut,
@@ -272,6 +276,19 @@ if ($wantFlash -or $flashInstalled) {
         } else {
             Write-Warn 'the FlashHead test failed (details in data\logs\flashhead-selftest.log); DITTO still works. Choose the renderer in Settings > Avatars.'
         }
+    }
+}
+
+$AuraDir = Join-Path $Root 'engines\aura'
+$AuraPy = Join-Path $AuraDir '.venv\Scripts\python.exe'
+$auraInstalled = Test-Path $AuraPy
+if ($Aura.IsPresent -or $Aura5B.IsPresent -or $auraInstalled) {
+    # no question here: AURA is a niche choice (slow below an RTX 4090); Settings > Status installs it too
+    Invoke-Tool 'Downloading the AURA source' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-src')
+    Invoke-Tool 'Installing AURA' $Uv @('sync', '--frozen', '--project', $AuraDir)
+    Invoke-Tool 'Downloading AURA-1.3B' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-models', '1.3b')
+    if ($Aura5B.IsPresent -or (Test-Path (Join-Path $AuraDir 'checkpoints\aura-5b.safetensors'))) {
+        Invoke-Tool 'Downloading AURA-5B' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'aura-models', '5b')
     }
 }
 

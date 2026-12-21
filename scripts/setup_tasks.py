@@ -5,6 +5,8 @@
     python scripts/setup_tasks.py omnivoice-model download the OmniVoice model
     python scripts/setup_tasks.py flashhead-src   download the SoulX-FlashHead source (pinned commit)
     python scripts/setup_tasks.py flashhead-models download FlashHead Lite + wav2vec2 (about 8 GB)
+    python scripts/setup_tasks.py aura-src        download the Kyutai AURA source (pinned commit)
+    python scripts/setup_tasks.py aura-models [5b] download AURA-1.3B (about 7 GB), or AURA-5B (about 27 GB)
     python scripts/setup_tasks.py motion-model    download LTX-Video 2B distilled for AI body movement (6 GB)
     python scripts/setup_tasks.py password        create the admin password if none is set
     python scripts/setup_tasks.py set KEY VALUE   set a config value, e.g. avatar.decoder pytorch
@@ -53,6 +55,18 @@ WAV2VEC_HF = "facebook/wav2vec2-base-960h"
 # optional AI upscaling of FlashHead's 512 px face (Real-ESRGAN compact model, BSD-3, 4.9 MB)
 UPSCALER_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"
 UPSCALER_SHA256 = "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"
+
+
+AURA_REPO = "kyutai-labs/aura"
+AURA_COMMIT = "24a31707662ec24e10be6f4f60a8ef9250dc8eed"
+AURA_DIR = os.path.join(ROOT, "engines", "aura")
+# per model: (repo, checkpoint, Wan repo of its VAE, VAE file, audio encoder)
+AURA_MODELS = {
+    "1.3b": ("kyutai/AURA-1.3B", "stage2_dmd/step-6500_ema_merged.safetensors",
+             "Wan-AI/Wan2.1-T2V-1.3B", "Wan2.1_VAE.pth", "mimi"),
+    "5b": ("kyutai/AURA-5B", "stage2_dmd/step-5000_merged.safetensors",
+           "Wan-AI/Wan2.2-TI2V-5B", "Wan2.2_VAE.pth", "wav2vec2"),
+}
 
 
 def say(msg):
@@ -120,6 +134,104 @@ def ditto_src():
 def flashhead_src():
     # assets/ holds the paper PDF and logos; examples/ is kept for the self-test
     _github_src(FLASH_REPO, FLASH_COMMIT, os.path.join(FLASH_DIR, "src"), "FlashHead", skip=("assets/",))
+
+
+def aura_src():
+    _github_src(AURA_REPO, AURA_COMMIT, os.path.join(AURA_DIR, "src"), "AURA")
+
+
+def _aura_convert(src, dst):
+    """The checkpoint ships as float32. The transformer's attention and feed-forward
+    weights only ever run in bfloat16 (inside autocast), so they are stored as
+    bfloat16: half the size and load time, the same output. The rest stays float32.
+    Written as a stream, one tensor at a time, so it needs little memory (AURA-5B
+    would otherwise hold 12 GB)."""
+    import json
+    import re
+    import struct
+    import torch
+    from safetensors import safe_open
+    big = re.compile(r"^(blocks\.\d+\.(self_attn|cross_attn)\.[qkvo]|blocks\.\d+\.ffn\.[02]"
+                     r"|audio_injector\.injector\.\d+\.[qkvo]|text_embedding\.[02])\.(weight|bias)$")
+    sizes = {"F64": 8, "F32": 4, "BF16": 2, "F16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1}
+    names = {torch.float32: "F32", torch.bfloat16: "BF16", torch.float16: "F16", torch.int64: "I64",
+             torch.int32: "I32", torch.uint8: "U8", torch.bool: "BOOL"}
+    with safe_open(src, "pt") as f:
+        keys = [k for k in f.keys() if not k.startswith("frame_packer.")]   # unused when streaming
+        plan, offset = [], 0
+        for k in keys:
+            sl = f.get_slice(k)
+            dt = sl.get_dtype()
+            out = torch.bfloat16 if big.match(k) and dt == "F32" else None
+            shape = sl.get_shape()
+            size = 2 if out is torch.bfloat16 else sizes[dt]
+            for d in shape:
+                size *= d
+            plan.append((k, out, shape, offset, offset + size, sl.get_dtype()))
+            offset += size
+        header = {k: {"dtype": names[o] if o is not None else dt, "shape": list(sh), "data_offsets": [b0, b1]}
+                  for k, o, sh, b0, b1, dt in plan}
+        header["__metadata__"] = {"format": "pt"}
+        hb = json.dumps(header, separators=(",", ":")).encode()
+        hb += b" " * (-len(hb) % 8)
+        with open(dst + ".tmp", "wb") as fo:
+            fo.write(struct.pack("<Q", len(hb)))
+            fo.write(hb)
+            for k, o, _sh, b0, b1, _dt in plan:
+                t = f.get_tensor(k)
+                if o is not None:
+                    t = t.to(o)
+                data = t.contiguous().reshape(-1).view(torch.uint8).numpy().tobytes() if t.numel() else b""
+                assert len(data) == b1 - b0, k
+                fo.write(data)
+    os.replace(dst + ".tmp", dst)
+
+
+def aura_models(size="1.3b"):
+    """AURA's transformer (converted, see _aura_convert), the Wan VAE, and the
+    audio encoder: Mimi for AURA-1.3B, wav2vec2 for AURA-5B."""
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    repo, ckpt, wan_repo, vae, audio = AURA_MODELS[size]
+    ck = os.path.join(AURA_DIR, "checkpoints")
+    os.makedirs(ck, exist_ok=True)
+    dst = os.path.join(ck, f"aura-{size}.safetensors")
+    if os.path.isfile(dst):
+        say(f"AURA-{size.upper()} already present")
+    else:
+        dl = os.path.join(ck, "download")
+        say(f"downloading AURA-{size.upper()} ({'about 23 GB' if size == '5b' else 'about 6.3 GB'})")
+        src = retry(lambda: hf_hub_download(repo, ckpt, local_dir=dl), f"AURA-{size.upper()} download")
+        say("converting the model (one-time)")
+        _aura_convert(src, dst)
+        shutil.rmtree(dl, ignore_errors=True)
+    if os.path.isfile(os.path.join(ck, vae)):
+        say("video VAE already present")
+    else:
+        say(f"downloading the video VAE ({'2.8 GB' if size == '5b' else '500 MB'})")
+        retry(lambda: hf_hub_download(wan_repo, vae, local_dir=ck), "VAE download")
+    if audio == "mimi":
+        name = "tokenizer-e351c8d8-checkpoint125.safetensors"
+        if os.path.isfile(os.path.join(ck, "mimi", name)):
+            say("Mimi audio encoder already present")
+        else:
+            say("downloading the Mimi audio encoder (380 MB)")
+            retry(lambda: hf_hub_download("kyutai/moshiko-pytorch-bf16", name, local_dir=os.path.join(ck, "mimi")),
+                  "Mimi download")
+    else:
+        w2v = os.path.join(ck, "wav2vec2-large-xlsr-53-english")
+        if os.path.isfile(os.path.join(w2v, "model.safetensors")):
+            say("wav2vec2 already present")
+        else:
+            say("downloading wav2vec2 (1.3 GB)")
+            retry(lambda: snapshot_download("jonatasgrosman/wav2vec2-large-xlsr-53-english", local_dir=w2v,
+                                            allow_patterns=["config.json", "preprocessor_config.json", "vocab.json",
+                                                            "special_tokens_map.json", "model.safetensors"]),
+                  "wav2vec2 download")
+    shutil.rmtree(os.path.join(ck, ".cache"), ignore_errors=True)   # download metadata
+    shutil.rmtree(os.path.join(ck, "mimi", ".cache"), ignore_errors=True)
+    shutil.rmtree(os.path.join(ck, "wav2vec2-large-xlsr-53-english", ".cache"), ignore_errors=True)
+    say(f"AURA-{size.upper()} ready")
 
 
 def models():
@@ -308,6 +420,10 @@ if __name__ == "__main__":
             flashhead_src()
         elif cmd == "flashhead-models":
             flashhead_models()
+        elif cmd == "aura-src":
+            aura_src()
+        elif cmd == "aura-models":
+            aura_models(sys.argv[2] if len(sys.argv) > 2 else "1.3b")
         elif cmd == "motion-model":
             motion_model()
         elif cmd == "password":

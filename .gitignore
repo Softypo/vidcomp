@@ -12,16 +12,19 @@ engines/*/.venv/
 models/
 engines/ditto/checkpoints/
 engines/flashhead/checkpoints/
+engines/aura/checkpoints/
 engines/motion/checkpoints/
 
 # --- upstream sources (downloaded at a pinned commit) ----------------------
 engines/ditto/src/
 engines/flashhead/src/
+engines/aura/src/
 
 # --- built for each GPU (TensorRT engine) ----------------------------------
 engines/ditto/trt_cache/
 engines/ditto/tmp/
 engines/flashhead/compile_cache/
+engines/aura/compile_cache/
 
 # --- personal data: settings, API keys, password, avatars, voices, chats ---
 # Never commit this folder: data/config.yaml holds your API keys and

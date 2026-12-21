@@ -30,7 +30,7 @@ async function editFaceArea(a, onSaved) {
   const info = await api(`/api/avatars/${a.id}/area`);
   areaEditor(info, a.name, async (area) => {
     await api(`/api/avatars/${a.id}`, { method: "PUT", json: { face_area: area } });
-    toast(info.engine === "flashhead" ? "Saved. The idle loop and body loop render again." : "Saved. The body loop renders again.");
+    toast(info.engine !== "ditto" ? "Saved. The idle loop and body loop render again." : "Saved. The body loop renders again.");
     onSaved && onSaved();
   });
 }
@@ -38,14 +38,23 @@ async function editFaceArea(a, onSaved) {
 // info: {size, face, area, auto, engine, image_url}; onSave(area or null for automatic)
 function areaEditor(info, name, onSave) {
   const [W, H] = info.size;
-  const fh = info.engine === "flashhead";
+  const fh = info.engine === "flashhead" || info.engine === "aura";   // these animate a box around the area
+  const who = info.label || "FlashHead";
   let r = (info.area || info.auto || [W * 0.25, 0, W * 0.5, H * 0.5]).map(Number);
   let custom = !!info.area;
   const pct = (v, of) => (100 * v / of) + "%";
   const place = (el, [x, y, w, hh]) => Object.assign(el.style, { left: pct(x, W), top: pct(y, H), width: pct(w, W), height: pct(hh, H) });
-  const square = ([x, y, w, hh]) => {   // FlashHead's square around the box (as the server makes it)
-    const side = Math.min(W, H, Math.max(w, hh));
-    return [Math.max(0, Math.min(W - side, x + w / 2 - side / 2)), Math.max(0, Math.min(H - side, y + hh / 2 - side / 2)), side, side];
+  const square = ([x, y, w, hh]) => {   // the renderer's box around the area (as the server makes it), and the size it is made at
+    if (info.buckets) {   // AURA: the training size closest to the area's shape, just big enough to hold it
+      const [, gh, gw] = info.buckets.reduce((b, k) => Math.abs(Math.log(k[0] / (hh / w))) < Math.abs(Math.log(b[0] / (hh / w))) ? k : b);
+      const ratio = gh / gw;
+      let [bw, bh] = hh / w < ratio ? [w, w * ratio] : [hh / ratio, hh];
+      const s = Math.min(1, W / bw, H / bh);
+      bw = Math.round(bw * s); bh = Math.round(bh * s);
+      return [Math.max(0, Math.min(W - bw, x + w / 2 - bw / 2)), Math.max(0, Math.min(H - bh, y + hh / 2 - bh / 2)), bw, bh, gw, gh];
+    }
+    const side = Math.min(W, H, Math.max(w, hh)), at = info.made_at || 512;
+    return [Math.max(0, Math.min(W - side, x + w / 2 - side / 2)), Math.max(0, Math.min(H - side, y + hh / 2 - side / 2)), side, side, at, at];
   };
   const faceOk = () => {
     if (!info.face) return true;
@@ -72,7 +81,7 @@ function areaEditor(info, name, onSave) {
     const [, , w, hh] = r;
     note.replaceChildren(ok
       ? h("span", { class: "muted" }, (custom ? "Your area" : "Automatic area") + `: ${Math.round(w)} x ${Math.round(hh)} px` +
-          (fh ? `; FlashHead animates the dashed ${Math.round(square(r)[2])} px square (made at 512 px)` : ""))
+          (fh ? (([, , bw, bh, gw, gh]) => `; ${who} animates the dashed ${Math.round(bw)} x ${Math.round(bh)} px box (made at ${gw} x ${gh})`)(square(r)) : ""))
       : h("span", { style: "color:var(--bad)" }, "The box must contain the face (dotted)."));
   };
   // dragging: a handle resizes, the box moves, anywhere else draws a new box
@@ -116,8 +125,8 @@ function areaEditor(info, name, onSave) {
     h("div", { class: "card modal" },
       h("h3", {}, `Face area: ${name}`),
       h("p", { class: "muted small" }, fh
-        ? "Inside the box: FlashHead's talking face. Outside: the body loop. FlashHead animates the square around the box at 512 x 512 " +
-          "and shows only the box; a smaller square gives a larger, sharper face, and the head moves a little more."
+        ? `Inside the box: ${who}'s talking face. Outside: the body loop. ${who} animates the dashed box around it at a fixed size ` +
+          "and shows only your box; a smaller box gives a larger, sharper face, and the head moves a little more."
         : "Inside the box: DITTO's talking face. Outside: the body loop. Keep the head inside with a little room for its movement; " +
           "the smaller the box, the more of the picture the body loop moves."),
       h("p", { class: "muted small" }, "Drag the box to move it, its handles to resize it, or draw a new one anywhere on the picture."),
@@ -279,7 +288,7 @@ const TABS = {
       try { s = await api("/api/status"); } catch (e) { return; }
       if (!box.isConnected) return;   // the page changed while waiting
       const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
-      const a = s.avatar, o = s.omnivoice, f = s.flashhead, g = s.gpu, m = s.llm || {};
+      const a = s.avatar, o = s.omnivoice, f = s.flashhead, u = s.aura || {}, g = s.gpu, m = s.llm || {};
       const omniInstall = o.install;
       saverNote.textContent = s.saver.on ? "Currently on." : "Currently off.";
       const llmCard = h("div", { class: "card" }, h("h3", {}, "Language model"),
@@ -310,12 +319,17 @@ const TABS = {
               : h("p", { class: "muted" }, "nvidia-smi not found.")),
           h("div", { class: "card" }, h("h3", {}, `Avatar renderer (${a.label || "DITTO"})`),
             h("div", { class: "stat" }, h("span", { class: "muted" }, "State"),
-              a.ready ? pill(true, "ready") : a.error ? pill(false, "", "error") : a.running ? pill(false, "", "loading", true) : pill(false, "", "stopped", true)),
+              a.ready ? pill(true, "ready") : a.error ? pill(false, "", "error") : a.running ? pill(false, "", "loading", true)
+                : a.unloaded ? h("span", { class: "muted" }, "unloaded (loads with the next reply)") : pill(false, "", "stopped", true)),
             h("div", { class: "stat" }, h("span", { class: "muted" }, a.engine === "ditto" ? "Decoder" : "Model"), h("span", {}, a.decoder || "-")),
-            h("div", { class: "stat" }, h("span", { class: "muted" }, "Speed"), h("span", {}, a.fps ? `${a.fps.toFixed(1)} frames/s (real time = 25)` + (a.engine === "ditto" && ((S.avatar.half_rate === "auto" && a.fps < 22) || S.avatar.half_rate === "on") ? " \u00b7 half frame rate on" : "") : "-")),
+            h("div", { class: "stat" }, h("span", { class: "muted" }, "Speed"), h("span", {}, a.fps ? `${a.fps.toFixed(1)} frames/s (real time = ${a.realtime_fps || 25})` + (a.engine === "ditto" && ((S.avatar.half_rate === "auto" && a.fps < 22) || S.avatar.half_rate === "on") ? " \u00b7 half frame rate on" : "") : "-")),
             a.wanted && a.wanted !== a.engine ? h("p", { class: "small", style: "color:var(--warn)" }, `${a.engines[a.wanted].label} is chosen in Avatars but not installed, so ${a.label} is used. Install it below.`) : null,
             a.error ? h("p", { class: "small", style: "color:var(--bad)" }, a.error) : null,
-            h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api(`/api/engines/${a.engine || "ditto"}/restart`, { method: "POST" })) }, "Restart"),
+            h("div", { class: "actions" },
+              a.running ? h("button", { title: "Frees its GPU memory now. It loads again by itself with the next reply (that reply waits for it).",
+                onclick: (e) => busy(e.target, async () => { await api("/api/avatar/unload", { method: "POST" }); toast("Avatar renderer unloaded"); draw(); }) }, "Unload (free GPU memory)")
+                : h("button", { onclick: (e) => busy(e.target, async () => { await api("/api/avatar/load", { method: "POST" }); draw(); }) }, "Load now"),
+              a.running ? h("button", { onclick: (e) => busy(e.target, () => api(`/api/engines/${a.engine || "ditto"}/restart`, { method: "POST" })) }, "Restart") : null,
               h("a", { href: "#avatars", class: "small", style: "align-self:center" }, "Change renderer"))),
           h("div", { class: "card" }, h("h3", {}, "Speech recognition"),
             h("div", { class: "stat" }, h("span", { class: "muted" }, "Engine"), h("span", {}, s.stt.engine)),
@@ -342,6 +356,25 @@ const TABS = {
                    h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/flashhead/install", { method: "POST" })) },
                      f.install && f.install.state === "failed" ? "Retry install" : "Install FlashHead"))],
             f.install && f.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, f.install.log.slice(-8).join("\n")) : null),
+          h("div", { class: "card" }, h("h3", {}, "AURA (alternative avatar renderer)"),
+            u.installed
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), u.in_use ? pill(true, "in use") : h("span", { class: "muted" }, "installed, not in use")),
+                 h("div", { class: "stat" }, h("span", { class: "muted" }, "Models"), h("span", {}, "AURA-1.3B" + (u.has_5b ? ", AURA-5B" : ""))),
+                 u.has_5b ? null : [
+                   h("p", { class: "muted small" }, "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090) " +
+                     "and renders well below real time, so replies start later. Downloads about 27 GB once (kept as 16 GB). Non-commercial license (Snap Inc.)."),
+                   u.install_5b && u.install_5b.state === "running" ? h("p", {}, pill(false, "", "downloading...", true)) :
+                     h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
+                       u.install_5b && u.install_5b.state === "failed" ? "Retry the AURA-5B download" : "Download AURA-5B"))],
+                 h("p", { class: "muted small" }, "Switch renderers and AURA models in ", h("a", { href: "#avatars" }, "Avatars"), ".")]
+              : [h("p", { class: "muted small" }, "Optional. Kyutai's AURA animates the head and face with natural motion, and often does better than DITTO and FlashHead " +
+                   "with drawn and anime characters. AURA-1.3B makes a 576 px face at 16 frames/s using about 8 GB of GPU memory; real time needs a fast card " +
+                   "(RTX 4080 or better), slower cards still work, the face just starts later. Downloads about 10 GB. Non-commercial use only (CC BY-NC 4.0)."),
+                 u.install && u.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
+                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/aura/install", { method: "POST" })) },
+                     u.install && u.install.state === "failed" ? "Retry install" : "Install AURA"))],
+            [u.install, u.install_5b].filter((j) => j && j.log.length).map((j) =>
+              h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, j.log.slice(-8).join("\n")))),
           h("div", { class: "card" }, h("h3", {}, "AI body movement"),
             s.motion.installed
               ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), pill(true, "installed")),
@@ -452,10 +485,13 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
     const fhInstalled = !!boot.avatar?.engines?.flashhead?.installed;
+    const auraInstalled = !!boot.avatar?.engines?.aura?.installed;
+    const aura5b = !!boot.avatar?.aura?.has_5b;
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const motionOk = !!boot.avatar?.motion_installed;
     const ni = motionOk ? "" : " (not installed)";
@@ -508,12 +544,31 @@ const TABS = {
         h("div", { class: "form" },
           field("Animate the face with", select(av, "engine", [
             ["ditto", "DITTO: sharp, keeps the whole picture, less GPU memory"],
-            ["flashhead", "FlashHead Lite: livelier mouth and blinks, softer face" + (fhInstalled ? "" : " (not installed)")]], drawRenderer),
+            ["flashhead", "FlashHead Lite: livelier mouth and blinks, softer face" + (fhInstalled ? "" : " (not installed)")],
+            ["aura", "AURA: natural head and face motion, also good with drawings" + (auraInstalled ? "" : " (not installed)")]], drawRenderer),
             av.engine === "flashhead" && !fhInstalled
               ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 8 GB). Until then DITTO is used.")
-              : "Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
+              : av.engine === "aura" && !auraInstalled
+              ? h("span", { style: "color:var(--warn)" }, "AURA is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 10 GB). Until then DITTO is used.")
+              : "Only one renderer runs at a time. Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
           field("Idle loop length (s)", text(av, "idle_seconds", { type: "number" }))),
-        av.engine === "ditto"
+        av.engine === "aura"
+          ? h("div", { class: "form", style: "margin-top:12px" },
+              field("Model", select(av.aura, "model", [
+                ["1.3b", "AURA-1.3B: 576 px, 16 frames/s (about 8 GB of GPU memory)"],
+                ["5b", "AURA-5B: up to 960 px (720p class), 25 frames/s, much slower" + (aura5b ? "" : " (not downloaded)")]], drawRenderer),
+                av.aura.model === "5b" && !aura5b
+                  ? h("span", { style: "color:var(--warn)" }, "AURA-5B is not downloaded: ", h("a", { href: "#status" }, "download it on the Status page"), " (about 27 GB). Until then DITTO is used.")
+                  : "5B: sharper and smoother, but needs about 18 GB of GPU memory (an RTX 4090 with a small or no local language model) " +
+                    "and renders well below real time, so replies start later. Both are for non-commercial use only."),
+              field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [2, "2 (nearly as good, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
+                "The model's work per chunk of video. 2 steps halve it; the face looks nearly the same."),
+              field("Compile for this GPU", select(av.aura, "compile", [["true", "On (faster)"], ["false", "Off (starts sooner)"]], (v) => { av.aura.compile = v === "true"; }),
+                "On: the very first start takes a few extra minutes; later starts reuse the result. Changing a setting here restarts the renderer."),
+              field("Picture", select(av.aura, "full_frame", [["true", "The whole picture, like DITTO"], ["false", "Only the animated box"]], (v) => { av.aura.full_frame = v === "true"; }),
+                "AURA animates a box around the face; with the whole picture it is blended back into the image, which keeps its size and shape. " +
+                "Changing the model or the picture renders the idle loops again."))
+          : av.engine === "ditto"
           ? h("div", { class: "form", style: "margin-top:12px" },
               field("Quality steps", range(av, "sampling_timesteps", 10, 50, 5), "Motion quality. Fewer steps render faster; 50 is best."),
               field("Half frame rate", select(av, "half_rate", [["auto", "Automatic (when the GPU is too slow for real time)"], ["off", "Off (smoothest)"], ["on", "On (about 2x faster)"]])),
@@ -565,7 +620,8 @@ const TABS = {
           cardField("Head movement" + (av.engine === "ditto" ? "" : " (DITTO only)"), range(m, "head_motion", 0, 2, 0.1, (v) => v.toFixed(1)),
             "How much the head moves while idle: 0 = still, 1 = natural, 2 = lively. Only used by DITTO."),
           ...bodyFields(m, STYLES, cardField, styleHelp,
-            av.engine === "flashhead" && av.flashhead?.full_frame === false ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
+            (av.engine === "flashhead" && av.flashhead?.full_frame === false) || (av.engine === "aura" && av.aura?.full_frame === false)
+              ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
           h("div", { class: "actions" },
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
             h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),

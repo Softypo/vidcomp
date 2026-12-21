@@ -63,10 +63,11 @@ def _render_speed(eng: str) -> float:
     if eng in _SPEED:
         return _SPEED[eng]
     try:     # not measured yet: from the renderer's frame rate (generation only, so a little optimistic)
-        fps = float(avatars.status().get("fps") or 0)
+        st = avatars.status()
+        fps, rt = float(st.get("fps") or 0), float(st.get("realtime_fps") or 25)
     except Exception:
-        fps = 0.0
-    return 0.7 * fps / 25.0 if fps > 0 else 1.0     # both renderers make 25 fps video
+        fps, rt = 0.0, 25.0
+    return 0.7 * fps / rt if fps > 0 else 1.0     # DITTO and FlashHead make 25 fps video, AURA 16 or 25
 
 
 def _clause_split(text: str, limit: int) -> tuple[str, str] | None:
