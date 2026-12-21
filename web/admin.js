@@ -378,11 +378,13 @@ const TABS = {
             u.installed
               ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), inUse(u)),
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Models"), h("span", {}, "AURA-1.3B" + (u.has_5b ? ", AURA-5B" : ""))),
-                 u.has_5b ? null : working(u.install_5b) || [
-                   h("p", { class: "muted small" }, "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090), roughly 12 GB with the 8-bit options and the light decoder (an estimate), " +
-                     "and renders well below real time, so replies start later. Downloads about 27 GB once (kept as 16 GB). Non-commercial license (Snap Inc.)."),
-                   h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
-                     u.install_5b && u.install_5b.state === "failed" && u.install_5b.kind !== "uninstall" ? "Retry the AURA-5B download" : "Download AURA-5B"))],
+                 u.has_5b ? null : working(u.install_5b) || (() => {
+                   const about = "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090), roughly 12 GB with the 8-bit options and the light decoder (an estimate), " +
+                     "and renders well below real time, so replies start later. Downloads about 27 GB once (kept as 16 GB). Non-commercial license (Snap Inc.).";
+                   return h("div", { class: "actions" }, h("button", { title: about, onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
+                     u.install_5b && u.install_5b.state === "failed" && u.install_5b.kind !== "uninstall" ? "Retry the AURA-5B download" : "Download AURA-5B"),
+                     h("span", { class: "tip", "aria-label": about, title: about }, "i"));
+                 })(),
                  h("p", { class: "muted small" }, "Switch renderers and AURA models in ", h("a", { href: "#avatars" }, "Avatars"), "."),
                  working(u.install) || (u.has_5b && working(u.install_5b)) || h("div", { class: "actions" },
                    u.block ? null : uninstallBtn("aura", "AURA", u.has_5b ? "20 GB, with AURA-5B" : "4 GB"),
