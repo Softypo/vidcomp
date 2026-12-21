@@ -105,6 +105,20 @@ def _schedule_chars(plan: list[dict], now: float, k: float, r: float, cps: float
     return 0.9 * d * cps
 
 
+def _play_end(plan: list[dict], upto: dict) -> float | None:
+    """When the clips before `upto` (all rendered: the renderer works in order) finish playing,
+    as _schedule_chars predicts it; None for the first clip."""
+    end = None
+    for c in plan:
+        if c is upto:
+            return end
+        if c["ready"] is None:
+            return None
+        begin = c["ready"] + 0.2 if end is None else max(c["ready"] + 0.2, end)
+        end = begin + c["dur"]
+    return None
+
+
 _SENT_END = re.compile(r"(?<=[.!?\u2026\u3002\uff01\uff1f])[\"')\]]*\s+|\n+")
 
 
@@ -315,7 +329,11 @@ def _respond(t: Turn):
             try:
                 with cv:
                     job["plan"]["start"] = t0 = time.time()
-                r = avatars.render(job["wav"], c.get("avatar") or "default", out, follows=job["i"] > 0)
+                    end = _play_end(plan, job["plan"])
+                # the time left before the face would freeze (less a moment for the page to load the clip)
+                left = end - t0 - 0.4 if end is not None else None
+                r = avatars.render(job["wav"], c.get("avatar") or "default", out, follows=job["i"] > 0,
+                                   deadline_s=left)
                 with cv:
                     job["plan"]["ready"] = time.time()
                 _learn(_SPEED, eng_r, job["plan"]["dur"], time.time() - t0, _OVERHEAD)

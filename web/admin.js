@@ -502,7 +502,7 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
-    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false, sage: false }, av.aura || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false, sage: false, min_steps: 3 }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
@@ -585,6 +585,10 @@ const TABS = {
                     "and renders well below real time, so replies start later. Both are for non-commercial use only."),
               field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [3, "3 (nearly as crisp, about 1.3x faster)"], [2, "2 (softer, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
                 "The model's work per chunk of video. 3 steps skip one of the middle steps and keep the last one, which sharpens the details; 2 steps halve the work but look softer."),
+              field("When a clip would be late", select(av.aura, "min_steps", [[3, "Use 3 steps where needed"], [2, "Use 3 or 2 steps where needed"], [4, "Keep the steps (pause instead)"]], (v) => { av.aura.min_steps = Number(v); }),
+                "AURA knows how long the clips already queued will play. When the next clip would not be ready in time, it makes the seconds " +
+                "that would be late with fewer denoising steps (a little softer) instead of leaving a pause between phrases. " +
+                "Never more steps than the setting above."),
               field("8-bit model", select(av.aura, "int8", [["true", "On (half the model's GPU memory)"], ["false", "Off"]], (v) => { av.aura.int8 = v === "true"; }),
                 "Keeps the model's large layers as 8-bit numbers: about 1.4 GB less GPU memory for AURA-1.3B and 5 GB less for AURA-5B, " +
                 "for example to share the card with a large language model. The video looks nearly the same. The model files stay as they are."),

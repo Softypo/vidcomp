@@ -164,6 +164,7 @@ avatar:
     kv8: true            # its memory of past frames (KV cache) as 8-bit numbers: half its GPU memory, ~6% slower
     light_decoder: false # true = TAEHV decodes the video: ~0.7 GB instead of ~6 GB, ~20x faster, a little softer
     sage: false          # true = SageAttention (8-bit attention kernels): faster; experimental
+    min_steps: 3         # adaptive steps: a clip that would be late uses down to this many (= steps: never)
 
 memory:
   enabled: true

@@ -93,6 +93,7 @@ AURA = EngineProcess(
                     + (["--kv8"] if _aura_cfg().get("kv8", True) else [])
                     + (["--light-decoder"] if _aura_cfg().get("light_decoder", False) else [])
                     + (["--sage"] if _aura_cfg().get("sage", False) else [])
+                    + ["--min-steps", str(_aura_cfg().get("min_steps", 3))]
                     + ([] if _aura_cfg().get("full_frame", True) else ["--crop-only"])
                     + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_aura_cfg().get("port", 8904)),
@@ -1116,10 +1117,12 @@ def prefetch(wav_path: str):
         pass
 
 
-def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dict:
+def render(wav_path: str, aid: str, out_path: str, follows: bool = False, deadline_s: float | None = None) -> dict:
     """Render one lip-synced clip (speech audio muxed in). Blocks until done.
     follows: the clip plays right after the previous one of the same reply
-    (FlashHead then continues the motion from where that clip ended)."""
+    (FlashHead then continues the motion from where that clip ended).
+    deadline_s: seconds until the clips before it finish playing (AURA then uses
+    fewer denoising steps where it would otherwise be late)."""
     eng = engine()
     p = PROCS[eng]
     _UNLOADED["on"] = False
@@ -1134,6 +1137,8 @@ def render(wav_path: str, aid: str, out_path: str, follows: bool = False) -> dic
                    sampling_timesteps=int(_cfg().get("sampling_timesteps", 50)), half_rate=_half_rate())
     else:
         req.update(continue_motion=bool(follows))
+    if eng == "aura" and deadline_s is not None:
+        req["deadline_s"] = round(deadline_s, 2)
     r = httpx.post(p.url + "/render", timeout=1800, json=req)
     if r.status_code != 200:
         raise RuntimeError(f"avatar render failed: {r.text[:300]}")

@@ -281,26 +281,64 @@ QUANT_LAYERS = re.compile(r"^(blocks\.\d+\.(self_attn|cross_attn)\.[qkvo]|blocks
 class Int8Linear(torch.nn.Module):
     """A linear layer kept as 8-bit integers with one scale per output row: half the GPU memory of
     bfloat16. Each call expands the weight to bfloat16 for the matrix multiply (about 1% weight
-    error, close to bfloat16's own rounding), so quality stays and only memory changes."""
+    error, close to bfloat16's own rounding), so quality stays and only memory changes.
 
-    def __init__(self, n_in: int, n_out: int, bias: bool = True):
+    With `math` (--int8-math), the multiply itself runs in 8 bits too: each input row is scaled to
+    8-bit integers and multiplied on the GPU's int8 units (about 1.8x faster than bfloat16, measured
+    on AURA's layers with torch.compile). To keep that accurate, inputs and weights are first
+    rotated by a regular Hadamard matrix in groups of 256 (as ConvRot does): the rotation spreads
+    the few very large input values over their group, so 8 bits resolve the rest (about 1.2% error
+    per layer instead of 5% without it). The rotation is orthogonal, so the result is unchanged."""
+
+    def __init__(self, n_in: int, n_out: int, bias: bool = True, math: bool = False):
         super().__init__()
         self.in_features, self.out_features = n_in, n_out
+        self.math = bool(math) and n_in % 256 == 0 and n_out % 8 == 0
         self.register_buffer("qweight", torch.empty(n_out, n_in, dtype=torch.int8))
         self.register_buffer("scale", torch.empty(n_out, 1, dtype=torch.float32))
         self.bias = torch.nn.Parameter(torch.empty(n_out, dtype=torch.bfloat16)) if bias else None
 
-    @staticmethod
-    def quantize(w: torch.Tensor):
+    def quantize(self, w: torch.Tensor):
         w = w.float()
+        if self.math:
+            w = (w.view(w.shape[0], -1, 256) @ _hadamard(w.device, torch.float32)).view(w.shape)
         scale = w.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
         return (w / scale).round_().clamp_(-127, 127).to(torch.int8), scale
 
     def forward(self, x):
-        w = (self.qweight * self.scale).to(torch.bfloat16)
-        if not torch.is_autocast_enabled():
-            x = x.to(w.dtype)
-        return F.linear(x, w, self.bias)
+        if not self.math:
+            w = (self.qweight * self.scale).to(torch.bfloat16)
+            if not torch.is_autocast_enabled():
+                x = x.to(w.dtype)
+            return F.linear(x, w, self.bias)
+        shape, n = x.shape, x.shape[-1]
+        x = x.reshape(-1, n).to(torch.bfloat16)
+        x = (x.view(-1, n // 256, 256) @ _hadamard(x.device, torch.bfloat16)).view(-1, n)
+        if x.shape[0] > 16:            # (the int8 multiply needs more than 16 rows)
+            a = x.abs().amax(dim=-1, keepdim=True).float().clamp_min(1e-5) / 127
+            xq = (x.float() / a).round_().clamp_(-127, 127).to(torch.int8)
+            y = (torch._int_mm(xq, self.qweight.t()).float() * a * self.scale.view(1, -1)).to(torch.bfloat16)
+        else:
+            y = F.linear(x, (self.qweight * self.scale).to(torch.bfloat16))
+        if self.bias is not None:
+            y = y + self.bias.to(torch.bfloat16)
+        return y.view(*shape[:-1], self.out_features)
+
+
+_HADAMARD = {}
+
+
+def _hadamard(device, dtype) -> torch.Tensor:
+    """The 256 x 256 regular Hadamard matrix (Kronecker powers of a 4 x 4 one, scaled to be
+    orthogonal; it is also symmetric, so it is its own inverse)."""
+    key = (str(device), dtype)
+    if key not in _HADAMARD:
+        r4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]], dtype=torch.float64) / 2
+        h = torch.ones(1, 1, dtype=torch.float64)
+        while h.shape[0] < 256:
+            h = torch.kron(h, r4)
+        _HADAMARD[key] = h.to(device, dtype)
+    return _HADAMARD[key]
 
 
 def _sage_attention(q, k, v):
@@ -400,7 +438,7 @@ def video_rate(feat: torch.Tensor, fps: int, n: int) -> torch.Tensor:
 
 class Aura:
     def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False,
-                 kv8=False, light_decoder=False, sage=False):
+                 kv8=False, light_decoder=False, sage=False, int8_math=False, min_steps=None):
         from aura.configs import CONFIGS
         from aura.model import AuraDiT
         from aura.pipeline import FlowSchedule
@@ -430,7 +468,7 @@ class Aura:
                     if isinstance(mod, torch.nn.Linear) and QUANT_LAYERS.match(name):
                         parent, attr = name.rsplit(".", 1)
                         setattr(self.model.get_submodule(parent), attr,
-                                Int8Linear(mod.in_features, mod.out_features, mod.bias is not None))
+                                Int8Linear(mod.in_features, mod.out_features, mod.bias is not None, int8_math))
                         quant.add(name)
         state = {}
         with safe_open(os.path.join(CK, ckpt), "pt", device="cuda") as f:     # one tensor at a time
@@ -440,7 +478,7 @@ class Aura:
                 t = f.get_tensor(k)
                 layer, kind = k.rsplit(".", 1)
                 if kind == "weight" and layer in quant:
-                    state[layer + ".qweight"], state[layer + ".scale"] = Int8Linear.quantize(t)
+                    state[layer + ".qweight"], state[layer + ".scale"] = self.model.get_submodule(layer).quantize(t)
                     del t
                 else:
                     state[k] = t
@@ -463,7 +501,13 @@ class Aura:
         # (compared on the same seed; dropping 498 looks better than dropping 745). 2 (1000, 498)
         # halves it, visibly softer.
         ds = tuple(cfg.denoising_steps)
-        self.steps = ds if steps >= 4 else (ds[0], ds[1], ds[-1]) if steps == 3 else ds[::2]
+        self.schedules = {4: ds, 3: (ds[0], ds[1], ds[-1]), 2: ds[::2]}
+        self.steps = self.schedules[min(4, max(2, steps))]
+        # Adaptive steps: a clip with a deadline (when the clips before it finish playing) uses fewer
+        # steps, down to min_steps, on the chunks that would otherwise make it late.
+        self.min_steps = min(len(self.steps), max(2, min_steps or len(self.steps)))
+        self.t_step = self.t_fixed = 0.0      # measured seconds per chunk: per denoising step, and the rest
+        self.used = []                        # the steps each chunk of the last clip used
         self.full_frame = bool(full_frame)
         self.fps = float(cfg.fps)       # the playback rate
         self.speed = 0.0                # measured frames per second
@@ -494,7 +538,8 @@ class Aura:
             torch.cuda.empty_cache()
         elif light_decoder:
             log("the light video decoder is not installed (setup_tasks.py aura-taehv): using the full one")
-        self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps" + (", 8-bit" if quant else "")
+        self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps"
+                        + ((", 8-bit math" if int8_math else ", 8-bit") if quant else "")
                         + (", 8-bit KV cache" if kv8 else "") + (", light decoder" if self.tae is not None else "")
                         + (", SageAttention" if self.sage else "")
                         + (", compiled" if compile_model else "")
@@ -641,10 +686,22 @@ class Aura:
         return unpatchify(video, patch_size=2)[0] if self.v22 else video[0]
 
     @torch.no_grad()
-    def _generate(self, wav: np.ndarray, n_frames: int, emit, seed=42) -> float:
+    def _pick_steps(self, chunks_left: int, deadline) -> tuple:
+        """The schedule for the next chunk: the most steps (up to the configured number) with which
+        the chunks left are done by the deadline, at the measured speed; the fewest allowed if none."""
+        if deadline is None or self.t_step <= 0 or self.min_steps >= len(self.steps):
+            return self.steps
+        left = deadline - time.time()
+        for n in range(len(self.steps), self.min_steps, -1):
+            if chunks_left * (n * self.t_step + self.t_fixed) <= left:
+                return self.schedules[n]
+        return self.schedules[self.min_steps]
+
+    def _generate(self, wav: np.ndarray, n_frames: int, emit, seed=42, deadline=None) -> float:
         """Generate n_frames of video for the speech `wav` (at the audio
         encoder's rate), chunk by chunk from the avatar picture; each chunk's
-        frames go to emit((n, h, w, 3) uint8). Returns the generation time."""
+        frames go to emit((n, h, w, 3) uint8). Returns the generation time.
+        deadline (time.time()): see _pick_steps."""
         cfg = self.cfg
         fpc = cfg.vae_stride[0] * cfg.frames_per_block            # 16 frames per chunk (13 for the first)
         chunks = max(1, math.ceil((n_frames + 3) / fpc))         # n chunks make 16n - 3 frames
@@ -669,7 +726,8 @@ class Aura:
                 x = torch.randn((cfg.in_dim, cfg.frames_per_block, lat_h, lat_w), dtype=torch.bfloat16,
                                 device=self.dev, generator=g)
                 audio_tokens = self.model.encode_audio(features[..., r * fpc:(r + 1) * fpc])
-                steps = self.steps
+                steps = self._pick_steps(chunks - r, deadline)
+                self.used.append(len(steps))
                 for i, t in enumerate(steps):
                     ts = torch.full((1,), t, dtype=torch.long, device=self.dev)
                     v = self.model(x, ts, self.context, self.ref_latent, audio_tokens, self.kv)
@@ -699,8 +757,12 @@ class Aura:
                 torch.cuda.synchronize()
                 t3 = time.perf_counter()
                 t_gen += t3 - t0
+                if r > 0:       # (the first chunk is shorter, and may include compiling)
+                    a = 0.5 if self.t_step else 1.0
+                    self.t_step += a * ((t1 - t0) / len(steps) - self.t_step)
+                    self.t_fixed += a * (t3 - t1 - self.t_fixed)
                 if self.verbose:
-                    log(f"chunk {r + 1}/{chunks}: model {t1 - t0:.2f}s, decoder {t2 - t1:.2f}s, "
+                    log(f"chunk {r + 1}/{chunks}: {len(steps)} steps, model {t1 - t0:.2f}s, decoder {t2 - t1:.2f}s, "
                         f"placing {t3 - t2:.2f}s; GPU {torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak, "
                         f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserved")
                 left -= len(frames)
@@ -714,7 +776,8 @@ class Aura:
         wav, _ = librosa.load(path, sr=self.audio.rate)
         return wav.astype(np.float32)
 
-    def render(self, audio_path, image_path, out_path, mux_audio=True, face=None, area=None):
+    def render(self, audio_path, image_path, out_path, mux_audio=True, face=None, area=None, deadline_s=None):
+        deadline = time.time() + deadline_s if deadline_s is not None else None
         wav = self._load_audio(audio_path)
         n = max(1, int(np.ceil(len(wav) / self.audio.rate * self.fps)))
         with self.lock:
@@ -726,8 +789,9 @@ class Aura:
             def emit(frames):
                 w.write(frames)
                 last[:] = [frames[-1]]
+            self.used = []
             try:
-                t_gen = self._generate(wav, n, emit)
+                t_gen = self._generate(wav, n, emit, deadline=deadline)
                 while w.frames < n:          # (a safety net: the chunks cover the clip) hold the last frame
                     w.write(last[0][None])
             finally:
@@ -736,7 +800,11 @@ class Aura:
             fps = w.frames / t_gen if t_gen > 0 else 0.0
             if w.frames > 30:
                 self.speed = fps if self.speed == 0 else 0.7 * self.speed + 0.3 * fps
-            return {"ok": True, "frames": w.frames, "seconds": round(dt, 2), "fps": round(fps, 1)}
+            if deadline is not None and min(self.used, default=4) < len(self.steps):
+                log(f"a clip would have been late: {self.used.count(len(self.steps))} of {len(self.used)} "
+                    f"chunks at {len(self.steps)} steps, the rest at {min(self.used)}-{max(self.used)}")
+            return {"ok": True, "frames": w.frames, "seconds": round(dt, 2), "fps": round(fps, 1),
+                    "steps": round(sum(self.used) / max(1, len(self.used)), 2)}
 
     def idle(self, image_path, out_path, seconds=8.0, face=None, area=None):
         """A calm, closed-mouth loop: half the length is generated from
@@ -779,6 +847,7 @@ class RenderReq(BaseModel):
     continue_motion: bool = False     # accepted for FlashHead compatibility; every clip starts from the picture
     face: list[int] | None = None
     area: list[int] | None = None
+    deadline_s: float | None = None   # seconds until the clips before this one finish playing
 
 
 class IdleReq(BaseModel):
@@ -826,7 +895,8 @@ def render(req: RenderReq):
     a = _need()
     _files(req.audio_path, req.image_path)
     try:
-        return a.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.face, req.area)
+        return a.render(req.audio_path, req.image_path, req.out_path, req.mux_audio, req.face, req.area,
+                        req.deadline_s)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}")
@@ -883,7 +953,7 @@ def _check_installed(size):
 
 def _make(args) -> Aura:
     return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8, args.kv8,
-                args.light_decoder, args.sage)
+                args.light_decoder, args.sage, args.int8_math, args.min_steps)
 
 
 def _load(args):
@@ -942,6 +1012,10 @@ def main():
     ap.add_argument("--audio-cpu", action="store_true", help="run the audio encoder on the CPU (GPU memory saver)")
     ap.add_argument("--int8", action="store_true",
                     help="keep the model's big layers as 8-bit integers: about half the model's GPU memory")
+    ap.add_argument("--min-steps", type=int, default=None, choices=[2, 3, 4],
+                    help="adaptive steps: the fewest steps a chunk may use when its clip would be late")
+    ap.add_argument("--int8-math", action="store_true",
+                    help="with --int8, multiply in 8 bits too (rotated inputs): faster on RTX 30/40 cards")
     ap.add_argument("--kv8", action="store_true", help="keep the KV cache as 8-bit integers: half its GPU memory")
     ap.add_argument("--sage", action="store_true", help="SageAttention: faster attention (int8 queries and keys)")
     ap.add_argument("--light-decoder", action="store_true",
