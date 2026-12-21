@@ -57,8 +57,8 @@ If something fails, fix the reported problem and run `install.bat` again. Finish
 again later is also how to repair or update an installation.
 
 Command-line options: `install.bat -OmniVoice` and `-FlashHead` (add them without asking), `-Aura` and `-Aura5B`
-(add AURA, and its larger model; the installer does not ask about these), `-Unattended` (no questions),
-`-NoShortcut`, `-NoStart`.
+(add AURA, and its larger model; the installer does not ask about these), `-Ditto` (install DITTO again after
+it was uninstalled in *Settings > Status*), `-Unattended` (no questions), `-NoShortcut`, `-NoStart`.
 
 ## Set up a language model
 
@@ -184,6 +184,13 @@ Real time is 25 frames/s (AURA: 16); a slower GPU still works, but each sentence
 *Settings > Status* (about 8 GB) or with `install.bat -FlashHead`. Its very first start compiles it for your GPU,
 which takes a few minutes; later starts take about a minute. Switching renderers renders each avatar's idle loop
 once for the new one; vidcomp keeps both sets, so switching back is instant.
+
+*Settings > Status* has a card for each renderer, with *Install* and *Uninstall* buttons (and *Uninstall AURA-5B*
+for AURA's larger model). Uninstalling deletes the renderer's model files, packages and GPU caches to free disk
+space; it is offered only for renderers that are not in use, so choose another one in *Avatars* first. DITTO can
+be uninstalled too, once another renderer is in use: `install.bat` then leaves it out, until it is installed
+again from the Status page or with `install.bat -Ditto`. Each avatar's idle loops stay, so a renderer installed
+again starts with them ready.
 
 **AURA** is [Kyutai's AURA](https://github.com/kyutai-labs/aura), a streaming speech-to-video model (Wan 2.1
 video model, distilled to 4 steps per second of video). Install it from *Settings > Status* (about 10 GB) or with

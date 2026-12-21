@@ -9,6 +9,7 @@
 #   install.bat -FlashHead      also install FlashHead (alternative avatar renderer)
 #   install.bat -Aura           also install AURA (alternative avatar renderer, Kyutai AURA-1.3B)
 #   install.bat -Aura5B         also download AURA-5B (implies -Aura; about 27 GB more)
+#   install.bat -Ditto          install DITTO again after it was uninstalled in Settings > Status
 #   install.bat -BodyAI         also install AI body movement (LTX-Video, 6 GB)
 #   install.bat -Unattended     no questions (optional parts skipped unless named)
 
@@ -17,6 +18,7 @@ param(
     [switch]$FlashHead,
     [switch]$Aura,
     [switch]$Aura5B,
+    [switch]$Ditto,
     [switch]$BodyAI,
     [switch]$Unattended,
     [switch]$NoShortcut,
@@ -195,9 +197,19 @@ $Py = Join-Path $Root '.venv\Scripts\python.exe'
 # ---------------------------------------------------------------------------
 Write-Step 4 'Installing the avatar renderer (DITTO)'
 $DittoDir = Join-Path $Root 'engines\ditto'
-Invoke-Tool 'Downloading the DITTO source' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'ditto-src')
-Invoke-Tool 'Installing the DITTO packages' $Uv @('sync', '--frozen', '--project', $DittoDir)
 $DittoPy = Join-Path $DittoDir '.venv\Scripts\python.exe'
+# DITTO uninstalled in Settings > Status stays out, as long as another renderer is installed
+$dittoMarker = Join-Path $DittoDir 'uninstalled.txt'
+$otherRenderer = (Test-Path (Join-Path $Root 'engines\flashhead\.venv\Scripts\python.exe')) -or
+                 (Test-Path (Join-Path $Root 'engines\aura\.venv\Scripts\python.exe'))
+$skipDitto = (Test-Path $dittoMarker) -and $otherRenderer -and -not $Ditto.IsPresent
+if ((Test-Path $dittoMarker) -and -not $skipDitto) { Remove-Item $dittoMarker }
+if ($skipDitto) {
+    Write-Note 'Skipped: DITTO was uninstalled in Settings > Status (install.bat -Ditto installs it again).'
+} else {
+    Invoke-Tool 'Downloading the DITTO source' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'ditto-src')
+    Invoke-Tool 'Installing the DITTO packages' $Uv @('sync', '--frozen', '--project', $DittoDir)
+}
 
 # ---------------------------------------------------------------------------
 Write-Step 5 'Downloading the AI models (about 4 GB)'
@@ -207,7 +219,9 @@ Invoke-Tool 'Downloading models' $Py @((Join-Path $Root 'scripts\setup_tasks.py'
 Write-Step 6 'Optimizing the avatar renderer for your GPU'
 $marker = Join-Path $DittoDir 'trt_cache\selftest.ok'
 $sig = "$GpuName|$Driver"
-if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $sig)) {
+if ($skipDitto) {
+    Write-Note 'Skipped: DITTO is not installed.'
+} elseif ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $sig)) {
     Write-Note 'Already done for this GPU and driver.'
 } else {
     Write-Note 'Building a TensorRT engine for your GPU and rendering a test clip (2-6 minutes).'

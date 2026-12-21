@@ -239,7 +239,9 @@ def models():
 
     ck = os.path.join(DITTO_DIR, "checkpoints")
     missing = [f for f in DITTO_FILES if not os.path.isfile(os.path.join(ck, *f.split("/")))]
-    if missing:
+    if os.path.isfile(os.path.join(DITTO_DIR, "uninstalled.txt")):
+        say("DITTO is uninstalled (Settings > Status): its models are skipped")
+    elif missing:
         say(f"downloading the avatar models ({len(missing)} files, about 2.2 GB)")
         for f in missing:
             retry(lambda f=f: hf_hub_download(DITTO_HF, f, local_dir=ck), f"download {f}")

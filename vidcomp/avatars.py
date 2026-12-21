@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -130,9 +131,108 @@ def usable(e: str) -> bool:
 
 
 def engine() -> str:
-    """The renderer in use: the chosen one, or DITTO if that is not installed."""
+    """The renderer in use: the chosen one, or (if that is not installed) DITTO, or another one that is."""
     e = wanted_engine()
-    return e if usable(e) else "ditto"
+    if usable(e):
+        return e
+    return next((n for n in PROCS if usable(n)), "ditto")
+
+
+# What uninstalling removes: everything the installer downloaded or built, never the files that come
+# with vidcomp (the engine's server script and package list), so the Status page can install it again.
+_REMOVE = {
+    "ditto": [".venv", "src", "checkpoints", "trt_cache", "tmp", "__pycache__"],
+    "flashhead": [".venv", "src", "checkpoints", "compile_cache", "__pycache__"],
+    "aura": [".venv", "src", "checkpoints", "compile_cache", "__pycache__"],
+    "aura5b": [os.path.join("checkpoints", "aura-5b.safetensors"), os.path.join("checkpoints", "Wan2.2_VAE.pth"),
+               os.path.join("checkpoints", "wav2vec2-large-xlsr-53-english")],
+}
+# download records the model downloads leave in the shared model cache (a few KB)
+_HF_STUBS = {"flashhead": ["models--Soul-AILab--SoulX-FlashHead-1_3B"],
+             "aura": ["models--jonatasgrosman--wav2vec2-large-xlsr-53-english"],
+             "aura5b": ["models--jonatasgrosman--wav2vec2-large-xlsr-53-english"]}
+DITTO_REMOVED = os.path.join(paths.ENGINES, "ditto", "uninstalled.txt")   # install.bat then skips DITTO
+
+
+def _rel(p: str) -> str:
+    try:
+        return os.path.relpath(p, paths.ROOT)
+    except ValueError:      # another drive
+        return p
+
+
+def in_use_block(name: str) -> str:
+    """Why `name` (ditto, flashhead, aura or aura5b) cannot be uninstalled now, or ""."""
+    eng = engine()
+    if name == "aura5b":
+        return "AURA-5B is the renderer in use" if eng == "aura" and aura_model() == "5b" else ""
+    if name == eng:
+        return f"{LABELS[name]} is the renderer in use: choose another one in Settings > Avatars first"
+    return ""
+
+
+def uninstall(name: str, say=log.info) -> int:
+    """Delete an avatar renderer's downloaded and built files (or AURA-5B's model). Returns the bytes freed."""
+    import stat
+    base = "aura" if name == "aura5b" else name
+    if name != "aura5b":
+        PROCS[base].stop()
+    root = os.path.join(paths.ENGINES, base)
+    targets = [os.path.join(root, t) for t in _REMOVE[name]]
+    targets += [os.path.join(paths.HF_HOME, "hub", s) for s in _HF_STUBS.get(name, [])]
+
+    def size(p):
+        """(bytes deleting p releases, bytes of files also linked elsewhere: the package cache)"""
+        own = shared = 0
+        for d, _, files in [(os.path.dirname(p), None, [os.path.basename(p)])] if os.path.isfile(p) else os.walk(p):
+            for f in files:
+                try:
+                    st = os.lstat(os.path.join(d, f))
+                except OSError:
+                    continue
+                if st.st_nlink > 1:
+                    shared += st.st_size
+                else:
+                    own += st.st_size
+        return own, shared
+
+    def unlock(fn, p, _exc):          # read-only files (git checkouts, some packages)
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            fn(p)
+        except OSError:
+            pass
+
+    freed, cached, left = 0, 0, []
+    for t in targets:               # the environment first: from then on the renderer counts as not installed
+        if not os.path.exists(t):
+            continue
+        say(f"Removing {_rel(t)}")
+        n, shared = size(t)
+        cached += shared
+        if os.path.isdir(t):
+            shutil.rmtree(t, onexc=unlock) if sys.version_info >= (3, 12) else shutil.rmtree(t, onerror=unlock)
+        else:
+            try:
+                os.remove(t)
+            except OSError:
+                pass
+        if os.path.exists(t):
+            left.append(_rel(t))
+            n -= size(t)[0]
+        freed += n
+    if base == "ditto":
+        with open(DITTO_REMOVED, "w", encoding="utf-8") as f:
+            f.write("DITTO was uninstalled in Settings > Status; install.bat leaves it out until it is installed "
+                    "again there, or with install.bat -Ditto.\n")
+    log.info(f"{name} uninstalled ({freed / 2**30:.1f} GB freed)")
+    if cached > 0.5 * 2**30:
+        say(f"About {cached / 2**30:.1f} GB of its packages stay in vidcomp's package cache (.cache\\uv), shared "
+            "with the app and its other parts; they make a later install quicker.")
+    if left:
+        raise RuntimeError("Some files are in use and were left: " + ", ".join(left)
+                           + ". Close what uses them (or restart vidcomp) and uninstall again.")
+    return freed
 
 
 def proc() -> EngineProcess:

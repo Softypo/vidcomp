@@ -625,10 +625,13 @@ def status():
         "omnivoice": {"installed": OMNI_PROC.installed(), "running": OMNI_PROC.running(),
                       "ready": OMNI_PROC.running() and OMNI_PROC.ready(), "error": OMNI_PROC.error,
                       "install": _install_jobs.get("omnivoice")},
+        "ditto": {"installed": avatars.DITTO.installed(), "in_use": avatars.engine() == "ditto",
+                  "block": avatars.in_use_block("ditto"), "install": _install_jobs.get("ditto")},
         "flashhead": {"installed": avatars.FLASHHEAD.installed(), "in_use": avatars.engine() == "flashhead",
-                      "install": _install_jobs.get("flashhead")},
+                      "block": avatars.in_use_block("flashhead"), "install": _install_jobs.get("flashhead")},
         "aura": {"installed": avatars.AURA.installed() and avatars.aura_has("1.3b"),
                  "has_5b": avatars.aura_has("5b"), "in_use": avatars.engine() == "aura",
+                 "block": avatars.in_use_block("aura"), "block_5b": avatars.in_use_block("aura5b"),
                  "install": _install_jobs.get("aura"), "install_5b": _install_jobs.get("aura5b")},
         "motion": {"installed": avatars.motion_installed(), "install": _install_jobs.get("motion")},
         "logs": list(RING)[-80:],
@@ -675,6 +678,10 @@ def _install_steps(name: str) -> list[tuple[str, list[str]]]:
     sync = [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, name)]
     if name == "omnivoice":
         return [("Installing OmniVoice", sync)]
+    if name == "ditto":
+        return [("Downloading the DITTO source", setup + ["ditto-src"]),
+                ("Installing the DITTO packages", sync),
+                ("Downloading the DITTO models (about 2 GB)", setup + ["models"])]
     if name == "aura":
         return [("Downloading the AURA source", setup + ["aura-src"]),
                 ("Installing the AURA packages", [_uv(), "sync", "--frozen", "--project", os.path.join(paths.ENGINES, "aura")]),
@@ -690,6 +697,8 @@ def _install_steps(name: str) -> list[tuple[str, list[str]]]:
 
 
 _INSTALL_DONE = {
+    "ditto": "Installed. Choose DITTO in Settings > Avatars; its first start builds an engine optimized for your GPU "
+             "(a few minutes).",
     "omnivoice": "Installed. The model (about 3 GB) downloads on first use.",
     "flashhead": "Installed. Choose FlashHead in Settings > Avatars; its first start compiles it for your GPU "
                  "(a few minutes).",
@@ -708,6 +717,8 @@ def install_engine(name: str):
         return job
     job = {"state": "running", "log": [], "started": time.time()}
     _install_jobs[name] = job
+    if name == "ditto" and os.path.isfile(avatars.DITTO_REMOVED):
+        os.remove(avatars.DITTO_REMOVED)      # wanted again: install.bat keeps it from now on
 
     def run():
         env = dict(os.environ)
@@ -738,6 +749,40 @@ def install_engine(name: str):
         except Exception as ex:
             job["state"] = "failed"
             job["log"].append(str(ex))
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+_UNINSTALLABLE = ("ditto", "flashhead", "aura", "aura5b")
+
+
+@app.post("/api/engines/{name}/uninstall")
+def uninstall_engine(name: str):
+    """Delete an avatar renderer that is not in use (or AURA-5B's model), to free disk space."""
+    if name not in _UNINSTALLABLE:
+        raise HTTPException(404, "unknown engine")
+    why = avatars.in_use_block(name)
+    if why:
+        raise HTTPException(409, why)
+    related = [name] + (["aura5b"] if name == "aura" else ["aura"] if name == "aura5b" else [])
+    for n in related:
+        j = _install_jobs.get(n)
+        if j and j.get("state") == "running":
+            raise HTTPException(409, "wait until the " + ("removal" if j.get("kind") == "uninstall" else "install")
+                                + " that is running finishes")
+    job = {"state": "running", "kind": "uninstall", "log": [], "started": time.time()}
+    _install_jobs[name] = job
+
+    def run():
+        say = lambda line: job.__setitem__("log", (job["log"] + [line])[-40:])
+        try:
+            freed = avatars.uninstall(name, say)
+            job["state"] = "done"
+            say(f"Uninstalled; {freed / 2**30:.1f} GB freed." + (" Install it again here at any time." if name != "aura5b" else ""))
+        except Exception as ex:
+            job["state"] = "failed"
+            say(str(ex))
 
     threading.Thread(target=run, daemon=True).start()
     return job

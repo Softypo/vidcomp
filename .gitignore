@@ -23,6 +23,7 @@ engines/aura/src/
 # --- built for each GPU (TensorRT engine) ----------------------------------
 engines/ditto/trt_cache/
 engines/ditto/tmp/
+engines/ditto/uninstalled.txt
 engines/flashhead/compile_cache/
 engines/aura/compile_cache/
 

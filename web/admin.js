@@ -288,8 +288,18 @@ const TABS = {
       try { s = await api("/api/status"); } catch (e) { return; }
       if (!box.isConnected) return;   // the page changed while waiting
       const pill = (ok, okText, badText, warn) => h("span", { class: "pill " + (ok ? "ok" : warn ? "warn" : "bad") }, ok ? okText : badText);
-      const a = s.avatar, o = s.omnivoice, f = s.flashhead, u = s.aura || {}, g = s.gpu, m = s.llm || {};
+      const a = s.avatar, o = s.omnivoice, f = s.flashhead, u = s.aura || {}, d = s.ditto || {}, g = s.gpu, m = s.llm || {};
       const omniInstall = o.install;
+      // installing and uninstalling the avatar renderers
+      const jobLog = (j) => j && j.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, j.log.slice(-8).join("\n")) : null;
+      const working = (j) => j && j.state === "running" ? h("p", {}, pill(false, "", j.kind === "uninstall" ? "removing..." : "installing...", true)) : null;
+      const inUse = (x) => x.in_use ? h("span", { class: "pill ok", title: "To uninstall it, choose another renderer in Avatars first." }, "in use")
+        : h("span", { class: "muted" }, "installed, not in use");
+      const uninstallBtn = (name, what, size) => h("button", { class: "danger", title: `Deletes its model files, packages and GPU caches (about ${size}) to free disk space. You can install it again from this page.`,
+        onclick: (e) => { if (confirm(`Uninstall ${what}? This deletes its files (about ${size}). You can install it again later from this page.`))
+          busy(e.target, async () => { await api(`/api/engines/${name}/uninstall`, { method: "POST" }); toast(`Removing ${what}...`); draw(); }); } }, `Uninstall ${what}`);
+      const installBtn = (name, what, j) => h("button", { class: "primary", onclick: (e) => busy(e.target, () => api(`/api/engines/${name}/install`, { method: "POST" })) },
+        j && j.state === "failed" && j.kind !== "uninstall" ? "Retry install" : `Install ${what}`);
       saverNote.textContent = s.saver.on ? "Currently on." : "Currently off.";
       const llmCard = h("div", { class: "card" }, h("h3", {}, "Language model"),
         h("div", { class: "stat" }, h("span", { class: "muted" }, "Model"), h("span", {}, m.model || "first available")),
@@ -346,35 +356,42 @@ const TABS = {
                    h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/omnivoice/install", { method: "POST" })) },
                      omniInstall && omniInstall.state === "failed" ? "Retry install" : "Install OmniVoice"))],
             omniInstall && omniInstall.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, omniInstall.log.slice(-8).join("\n")) : null),
+          h("div", { class: "card" }, h("h3", {}, "DITTO (avatar renderer)"),
+            d.installed
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), inUse(d)),
+                 h("p", { class: "muted small" }, "The standard renderer: sharp, keeps the whole picture, little GPU memory."),
+                 working(d.install) || (d.block ? null : h("div", { class: "actions" }, uninstallBtn("ditto", "DITTO", "3 GB")))]
+              : [h("p", { class: "muted small" }, "Not installed. The standard renderer: sharp, keeps the whole picture, using little GPU memory. " +
+                   "Downloads about 3 GB; its first start builds an engine optimized for your GPU (a few minutes)."),
+                 working(d.install) || h("div", { class: "actions" }, installBtn("ditto", "DITTO", d.install))],
+            jobLog(d.install)),
           h("div", { class: "card" }, h("h3", {}, "FlashHead (alternative avatar renderer)"),
             f.installed
-              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), f.in_use ? pill(true, "in use") : h("span", { class: "muted" }, "installed, not in use")),
-                 h("p", { class: "muted small" }, "Switch between DITTO and FlashHead in ", h("a", { href: "#avatars" }, "Avatars"), ".")]
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), inUse(f)),
+                 h("p", { class: "muted small" }, "Switch renderers in ", h("a", { href: "#avatars" }, "Avatars"), "."),
+                 working(f.install) || (f.block ? null : h("div", { class: "actions" }, uninstallBtn("flashhead", "FlashHead", "5 GB")))]
               : [h("p", { class: "muted small" }, "Optional. A livelier face than DITTO (more mouth shapes, natural blinks), a little softer, using about 6 GB of GPU memory. " +
                    "Real time needs a fast card (RTX 4070 or better); slower cards still work, the face just starts a little later. Downloads about 8 GB."),
-                 f.install && f.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
-                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/flashhead/install", { method: "POST" })) },
-                     f.install && f.install.state === "failed" ? "Retry install" : "Install FlashHead"))],
-            f.install && f.install.log.length ? h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, f.install.log.slice(-8).join("\n")) : null),
+                 working(f.install) || h("div", { class: "actions" }, installBtn("flashhead", "FlashHead", f.install))],
+            jobLog(f.install)),
           h("div", { class: "card" }, h("h3", {}, "AURA (alternative avatar renderer)"),
             u.installed
-              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), u.in_use ? pill(true, "in use") : h("span", { class: "muted" }, "installed, not in use")),
+              ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), inUse(u)),
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Models"), h("span", {}, "AURA-1.3B" + (u.has_5b ? ", AURA-5B" : ""))),
-                 u.has_5b ? null : [
+                 u.has_5b ? null : working(u.install_5b) || [
                    h("p", { class: "muted small" }, "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090) " +
                      "and renders well below real time, so replies start later. Downloads about 27 GB once (kept as 16 GB). Non-commercial license (Snap Inc.)."),
-                   u.install_5b && u.install_5b.state === "running" ? h("p", {}, pill(false, "", "downloading...", true)) :
-                     h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
-                       u.install_5b && u.install_5b.state === "failed" ? "Retry the AURA-5B download" : "Download AURA-5B"))],
-                 h("p", { class: "muted small" }, "Switch renderers and AURA models in ", h("a", { href: "#avatars" }, "Avatars"), ".")]
+                   h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
+                     u.install_5b && u.install_5b.state === "failed" && u.install_5b.kind !== "uninstall" ? "Retry the AURA-5B download" : "Download AURA-5B"))],
+                 h("p", { class: "muted small" }, "Switch renderers and AURA models in ", h("a", { href: "#avatars" }, "Avatars"), "."),
+                 working(u.install) || (u.has_5b && working(u.install_5b)) || h("div", { class: "actions" },
+                   u.block ? null : uninstallBtn("aura", "AURA", u.has_5b ? "20 GB, with AURA-5B" : "4 GB"),
+                   u.has_5b && !u.block_5b ? uninstallBtn("aura5b", "AURA-5B", "16 GB") : null)]
               : [h("p", { class: "muted small" }, "Optional. Kyutai's AURA animates the head and face with natural motion, and often does better than DITTO and FlashHead " +
                    "with drawn and anime characters. AURA-1.3B makes a 576 px face at 16 frames/s using about 8 GB of GPU memory; real time needs a fast card " +
                    "(RTX 4080 or better), slower cards still work, the face just starts later. Downloads about 10 GB. Non-commercial use only (CC BY-NC 4.0)."),
-                 u.install && u.install.state === "running" ? h("p", {}, pill(false, "", "installing...", true)) :
-                   h("div", { class: "actions" }, h("button", { class: "primary", onclick: (e) => busy(e.target, () => api("/api/engines/aura/install", { method: "POST" })) },
-                     u.install && u.install.state === "failed" ? "Retry install" : "Install AURA"))],
-            [u.install, u.install_5b].filter((j) => j && j.log.length).map((j) =>
-              h("div", { class: "logbox", style: "max-height:140px;margin-top:10px" }, j.log.slice(-8).join("\n")))),
+                 working(u.install) || h("div", { class: "actions" }, installBtn("aura", "AURA", u.install))],
+            jobLog(u.install), jobLog(u.install_5b)),
           h("div", { class: "card" }, h("h3", {}, "AI body movement"),
             s.motion.installed
               ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), pill(true, "installed")),
@@ -491,6 +508,9 @@ const TABS = {
     const boot = await api("/api/bootstrap").catch(() => ({}));
     const fhInstalled = !!boot.avatar?.engines?.flashhead?.installed;
     const auraInstalled = !!boot.avatar?.engines?.aura?.installed;
+    const dittoInstalled = boot.avatar?.engines?.ditto ? !!boot.avatar.engines.ditto.installed : true;
+    // what renders while the chosen renderer is not installed
+    const fallback = dittoInstalled ? "DITTO" : fhInstalled ? "FlashHead" : auraInstalled ? "AURA" : "no renderer";
     const aura5b = !!boot.avatar?.aura?.has_5b;
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const motionOk = !!boot.avatar?.motion_installed;
@@ -543,13 +563,15 @@ const TABS = {
       renderer.replaceChildren(
         h("div", { class: "form" },
           field("Animate the face with", select(av, "engine", [
-            ["ditto", "DITTO: sharp, keeps the whole picture, less GPU memory"],
+            ["ditto", "DITTO: sharp, keeps the whole picture, less GPU memory" + (dittoInstalled ? "" : " (not installed)")],
             ["flashhead", "FlashHead Lite: livelier mouth and blinks, softer face" + (fhInstalled ? "" : " (not installed)")],
             ["aura", "AURA: natural head and face motion, also good with drawings" + (auraInstalled ? "" : " (not installed)")]], drawRenderer),
-            av.engine === "flashhead" && !fhInstalled
-              ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 8 GB). Until then DITTO is used.")
+            av.engine === "ditto" && !dittoInstalled
+              ? h("span", { style: "color:var(--warn)" }, "DITTO is not installed: ", h("a", { href: "#status" }, "install it on the Status page"), ` (about 3 GB). Until then ${fallback} is used.`)
+              : av.engine === "flashhead" && !fhInstalled
+              ? h("span", { style: "color:var(--warn)" }, "FlashHead is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), ` (about 8 GB). Until then ${fallback} is used.`)
               : av.engine === "aura" && !auraInstalled
-              ? h("span", { style: "color:var(--warn)" }, "AURA is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), " (about 10 GB). Until then DITTO is used.")
+              ? h("span", { style: "color:var(--warn)" }, "AURA is not installed yet: ", h("a", { href: "#status" }, "install it on the Status page"), ` (about 10 GB). Until then ${fallback} is used.`)
               : "Only one renderer runs at a time. Switching renders each avatar's idle loop once for the new renderer, and frees the other one's GPU memory."),
           field("Idle loop length (s)", text(av, "idle_seconds", { type: "number" }))),
         av.engine === "aura"
@@ -558,7 +580,7 @@ const TABS = {
                 ["1.3b", "AURA-1.3B: 576 px, 16 frames/s (about 8 GB of GPU memory)"],
                 ["5b", "AURA-5B: up to 960 px (720p class), 25 frames/s, much slower" + (aura5b ? "" : " (not downloaded)")]], drawRenderer),
                 av.aura.model === "5b" && !aura5b
-                  ? h("span", { style: "color:var(--warn)" }, "AURA-5B is not downloaded: ", h("a", { href: "#status" }, "download it on the Status page"), " (about 27 GB). Until then DITTO is used.")
+                  ? h("span", { style: "color:var(--warn)" }, "AURA-5B is not downloaded: ", h("a", { href: "#status" }, "download it on the Status page"), ` (about 27 GB). Until then ${dittoInstalled || fhInstalled ? fallback : "no renderer"} is used.`)
                   : "5B: sharper and smoother, but needs about 18 GB of GPU memory (an RTX 4090 with a small or no local language model) " +
                     "and renders well below real time, so replies start later. Both are for non-commercial use only."),
               field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [2, "2 (nearly as good, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
