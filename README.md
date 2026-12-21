@@ -182,15 +182,18 @@ Three renderers can animate the face. Choose one under *Settings > Avatars > Ren
 Real time is 25 frames/s (AURA: 16); a slower GPU still works, but each sentence takes longer to start. FlashHead is a
 1.3B-parameter video model ([SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead)); install it from
 *Settings > Status* (about 8 GB) or with `install.bat -FlashHead`. Its very first start compiles it for your GPU,
-which takes a few minutes; later starts take about a minute. Switching renderers renders each avatar's idle loop
-once for the new one; vidcomp keeps both sets, so switching back is instant.
+which takes a few minutes; later starts take about a minute. Each avatar has one idle loop and one body loop,
+whichever renderer made them: switching renderers keeps them (the avatar's card shows which renderer made its
+idle loop), and *Redo idle* on the card makes them again with the renderer in use. Only an avatar without a
+fitting loop gets a new one by itself: a loop of the whole picture does not fit *Picture: only the animated box*,
+and the other way round.
 
 *Settings > Status* has a card for each renderer, with *Install* and *Uninstall* buttons (and *Uninstall AURA-5B*
 for AURA's larger model). Uninstalling deletes the renderer's model files, packages and GPU caches to free disk
 space; it is offered only for renderers that are not in use, so choose another one in *Avatars* first. DITTO can
 be uninstalled too, once another renderer is in use: `install.bat` then leaves it out, until it is installed
-again from the Status page or with `install.bat -Ditto`. Each avatar's idle loops stay, so a renderer installed
-again starts with them ready.
+again from the Status page or with `install.bat -Ditto`. Each avatar's idle and body loops stay, whichever
+renderer made them.
 
 **AURA** is [Kyutai's AURA](https://github.com/kyutai-labs/aura), a streaming speech-to-video model (Wan 2.1
 video model, distilled to 4 steps per second of video). Install it from *Settings > Status* (about 10 GB) or with

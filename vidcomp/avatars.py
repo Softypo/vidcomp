@@ -262,17 +262,20 @@ def image_path(aid: str) -> str:
     return os.path.join(_dir(aid), "image.png")
 
 
+# Each avatar has one idle loop and one body loop (made from it, with the mask of where the renderer's
+# videos show), whichever renderer made them (meta "idle_engine"): switching the renderer keeps them,
+# and Redo idle on the avatar's card makes them again with the renderer in use. (The `eng` arguments
+# are kept for the callers; the files no longer depend on it.)
 def idle_path(aid: str, eng: str | None = None) -> str:
-    eng = eng or engine()
-    return os.path.join(_dir(aid), "idle.mp4" if eng == "ditto" else f"idle_{eng}.mp4")
+    return os.path.join(_dir(aid), "idle.mp4")
 
 
-def body_path(aid: str, eng: str) -> str:
-    return os.path.join(_dir(aid), f"body_{eng}.mp4")
+def body_path(aid: str, eng: str | None = None) -> str:
+    return os.path.join(_dir(aid), "body.mp4")
 
 
-def mask_path(aid: str, eng: str) -> str:
-    return os.path.join(_dir(aid), f"mask_{eng}.png")
+def mask_path(aid: str, eng: str | None = None) -> str:
+    return os.path.join(_dir(aid), "mask.png")
 
 
 def area_mask_path(aid: str) -> str:
@@ -422,12 +425,12 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
     extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
     if face_area(m):    # "t": the body moves right outside a drawn area (it used to keep a wide still band)
         extra += "|areat" + ",".join(map(str, face_area(m)))
-    return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{m.get(f'idle_sig_{eng}', '')}|{t}"
+    return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{m.get('idle_sig', '')}|{t}"
 
 
 def _body_fresh(aid: str, eng: str, m: dict) -> bool:
     return (os.path.isfile(body_path(aid, eng)) and os.path.isfile(mask_path(aid, eng))
-            and m.get(f"body_sig_{eng}") == _body_sig(aid, eng, m))
+            and m.get("body_sig") == _body_sig(aid, eng, m))
 
 
 FACE_VERSION = 1    # bump to look for faces again after a detector change
@@ -617,8 +620,8 @@ def _face(aid: str) -> list[int] | None:
     return m.get("face")
 
 
-def _status_key(eng: str) -> str:
-    return "idle_status" if eng == "ditto" else f"idle_status_{eng}"
+def _status_key(eng: str | None = None) -> str:
+    return "idle_status"
 
 
 def _idle_sig(eng: str) -> str:
@@ -633,27 +636,60 @@ def _idle_sig(eng: str) -> str:
 
 
 def _loop_engine(aid: str, m: dict, eng: str | None = None) -> str | None:
-    """The renderer whose idle loop (and body loop) the avatar shows. Switching the renderer, or its
-    settings, keeps the loops an avatar has: they render again only from its card (Redo idle), when
-    its picture or face area changes, or when it has none that fits. The renderer in use's own loop
-    if there is one, else the newest from another renderer whose videos are framed the same way
-    (both the whole picture: an "animated box only" loop fits only its own renderer)."""
+    """The renderer that made the avatar's idle loop, if it has one that fits the renderer in use;
+    None: it needs one. Switching the renderer, or its settings, keeps the loop: it renders again only
+    from its card (Redo idle), when its picture or face area changes, or when it does not fit: a loop
+    of the whole picture and one of only the animated box (FlashHead's and AURA's Picture setting)
+    do not stand in for each other."""
     eng = eng or engine()
-    if os.path.isfile(idle_path(aid, eng)) and (eng == "ditto" or _loop_full(m, eng) == _full_frame(eng)):
-        return eng
-    if not _full_frame(eng):
+    if not os.path.isfile(idle_path(aid)):
         return None
-    best, newest = None, 0.0
-    for other in PROCS:
-        p = idle_path(aid, other)
-        if other != eng and os.path.isfile(p) and _loop_full(m, other) and os.path.getmtime(p) > newest:
-            best, newest = other, os.path.getmtime(p)
-    return best
+    src = m.get("idle_engine") or "ditto"
+    return src if _loop_full(m) == _full_frame(eng) else None
 
 
-def _loop_full(m: dict, eng: str) -> bool:
-    """The idle loop made by `eng` is the whole picture (as recorded when it was made)."""
-    return eng == "ditto" or "full=False" not in m.get(f"idle_sig_{eng}", "")
+def _loop_full(m: dict) -> bool:
+    """The avatar's idle loop is the whole picture (as recorded when it was made)."""
+    return (m.get("idle_engine") or "ditto") == "ditto" or "full=False" not in m.get("idle_sig", "")
+
+
+def _merge_loops(aid: str):
+    """Avatars from before the loops were shared kept one idle and body loop per renderer
+    (idle.mp4 for DITTO, idle_<renderer>.mp4, body_<renderer>.mp4, mask_<renderer>.png): keep the
+    one shown now (the renderer in use's, else the newest that fits) and remove the others."""
+    m = _meta(aid)
+    if m.get("loops_v") == 1:
+        return
+    d, eng = _dir(aid), engine()
+    old = {e: os.path.join(d, "idle.mp4" if e == "ditto" else f"idle_{e}.mp4") for e in PROCS}
+    have = {e for e, p in old.items() if os.path.isfile(p)}
+    full = lambda e: e == "ditto" or "full=False" not in m.get(f"idle_sig_{e}", "")
+    fits = [e for e in have if full(e) == _full_frame(eng)]
+    keep = eng if eng in fits else max(fits, key=lambda e: os.path.getmtime(old[e])) if fits \
+        else max(have, key=lambda e: os.path.getmtime(old[e])) if have else None
+    if keep:
+        os.replace(old[keep], os.path.join(d, "idle.mp4"))      # (keeps its time: the body loop stays fresh)
+        for src, dst in ((f"body_{keep}.mp4", "body.mp4"), (f"mask_{keep}.png", "mask.png")):
+            if os.path.isfile(os.path.join(d, src)):
+                os.replace(os.path.join(d, src), os.path.join(d, dst))
+        status = m.get("idle_status" if keep == "ditto" else f"idle_status_{keep}", "ready")
+        m.update(idle_engine=keep, idle_sig=m.get(f"idle_sig_{keep}", ""), idle_face=m.get(f"idle_face_{keep}"),
+                 idle_area=m.get(f"idle_area_{keep}"), idle_status=status)
+        for k in ("body_status", "body_sig"):
+            if f"{k}_{keep}" in m:
+                m[k] = m[f"{k}_{keep}"]
+    for e in PROCS:
+        for name in (f"idle_{e}.mp4", f"body_{e}.mp4", f"mask_{e}.png"):
+            try:
+                os.remove(os.path.join(d, name))
+            except OSError:
+                pass
+        for k in (f"idle_status_{e}", f"idle_sig_{e}", f"idle_face_{e}", f"idle_area_{e}", f"body_status_{e}", f"body_sig_{e}"):
+            m.pop(k, None)
+    m["loops_v"] = 1
+    _save_meta(aid, m)
+    if keep:
+        log.info(f"avatar {aid}: keeps the idle loop made by {LABELS[keep]} for every renderer")
 
 
 _meta_lock = threading.Lock()   # the worker and web requests read and write meta.json at the same time
@@ -728,11 +764,11 @@ def get(aid: str) -> dict | None:
             "idle_status": st if st in ("rendering", "error") and (not idle_ok or m.get("idle_redo"))
                            else "ready" if idle_ok else "pending",
             "idle_engine": LABELS[src] if idle_ok and src != eng else "",   # a kept loop from another renderer
-            "body_url": f"/data/avatars/{aid}/body_{src}.mp4?v={bt}" if body_ok else "",
-            "mask_url": f"/data/avatars/{aid}/mask_{src}.png?v={bt}" if body_ok else "",
+            "body_url": f"/data/avatars/{aid}/body.mp4?v={bt}" if body_ok else "",
+            "mask_url": f"/data/avatars/{aid}/mask.png?v={bt}" if body_ok else "",
             "area_mask_url": amask,     # no body loop, but a drawn face area: the videos show only there
             "body_status": ("off" if not _body_wanted(eng, m) else "ready" if body_ok
-                            else m.get(f"body_status_{src}", "pending"))}
+                            else m.get("body_status", "pending"))}
 
 
 def list_all() -> list[dict]:
@@ -791,7 +827,7 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
     try:
         _prepare_image(src_path, image_path(aid))
         m = {"name": name or "Avatar", "head_motion": head_motion, "created": int(time.time()),
-             "body_style": "simple", "body_seed": 1, _status_key(engine()): "pending"}
+             "body_style": "simple", "body_seed": 1, "idle_status": "pending", "loops_v": 1}
         _set_style(m, style, level)
         _set_ai(m, prompt, cfg)
         if body_motion is not None:
@@ -843,21 +879,14 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
         rebody = True
     _save_meta(aid, m)
     if rearea:   # FlashHead and AURA animate a new box: a new idle loop (then the body loop); DITTO: the body loop
-        if engine() in BOXED:
+        if engine() in BOXED or (m.get("idle_engine") or "ditto") in BOXED:   # (the loop made for the old box)
             queue_idle(aid)
         else:
             rebody = True
     if rebody and not (regen and engine() == "ditto"):
         queue_body(aid)
-    if regen:   # head movement only affects DITTO's idle loop
-        if engine() == "ditto":
-            queue_idle(aid)
-        else:
-            try:
-                os.remove(idle_path(aid, "ditto"))
-            except OSError:
-                pass
-            _enqueue(aid, False)     # (if that was the loop shown, the avatar needs one)
+    if regen and engine() == "ditto":   # head movement only affects DITTO's idle loop
+        queue_idle(aid)                 # (with another renderer in use: Redo idle once DITTO is back)
     return get(aid)
 
 
@@ -893,7 +922,7 @@ def queue_body(aid: str):
     m = _meta(aid)
     src = _loop_engine(aid, m, eng) or eng
     if _body_wanted(eng, m) and not _body_fresh(aid, src, m):
-        m[f"body_status_{src}"] = "pending"     # shows on the avatar card at once
+        m["body_status"] = "pending"     # shows on the avatar card at once
         _save_meta(aid, m)
     _enqueue(aid, False)
 
@@ -950,9 +979,10 @@ def _make_idle(aid: str, eng: str) -> bool:
         os.replace(tmp, idle_path(aid, eng))
         m = _meta(aid)
         m[key] = "ready"
-        m[f"idle_sig_{eng}"] = _idle_sig(eng)
-        m[f"idle_face_{eng}"] = m.get("face")
-        m[f"idle_area_{eng}"] = face_area(m)
+        m["idle_engine"] = eng
+        m["idle_sig"] = _idle_sig(eng)
+        m["idle_face"] = m.get("face")
+        m["idle_area"] = face_area(m)
         _save_meta(aid, m)
         log.info(f"idle loop ready for avatar {aid} ({LABELS[eng]})")
         return True
@@ -967,7 +997,7 @@ def _make_idle(aid: str, eng: str) -> bool:
 
 def _make_body(aid: str, eng: str):
     p = PROCS[eng]
-    key = f"body_status_{eng}"
+    key = "body_status"
     try:
         m = _meta(aid)
         m[key] = "rendering"
@@ -997,7 +1027,7 @@ def _make_body(aid: str, eng: str):
             _make_ai_body(aid, eng, m, st, mine or info.get("face"), region, bool(drawn))
         m = _meta(aid)
         m[key] = "ready"
-        m[f"body_sig_{eng}"] = sig
+        m["body_sig"] = sig
         _save_meta(aid, m)
         log.info(f"body loop ready for avatar {aid} ({LABELS[eng]}, {time.time() - t0:.0f} s)")
     except Exception as e:
@@ -1073,6 +1103,12 @@ def _scan_faces():
 
 
 def start_background():
+    for aid in sorted(os.listdir(paths.AVATARS)):
+        if os.path.isfile(image_path(aid)):
+            try:
+                _merge_loops(aid)
+            except Exception as e:
+                log.warning(f"avatar {aid}: could not merge its idle loops: {e}")
     _queue_stale()
     threading.Thread(target=_scan_faces, daemon=True).start()
     threading.Thread(target=_idle_worker, daemon=True).start()
