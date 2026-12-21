@@ -195,9 +195,14 @@ again starts with them ready.
 **AURA** is [Kyutai's AURA](https://github.com/kyutai-labs/aura), a streaming speech-to-video model (Wan 2.1
 video model, distilled to 4 steps per second of video). Install it from *Settings > Status* (about 10 GB) or with
 `install.bat -Aura`. It is slow on most cards: on an RTX 3060 one second of video takes about 14 seconds with the
-default settings, and about 9 with *Denoising steps: 2*, which looks nearly the same. An RTX 4090 should be roughly
-five times faster (an estimate from the cards' compute, not measured), still below real time, so replies start
-later and longer replies pause between clips. Its
+default settings. *Denoising steps: 3* skips one of the middle steps and keeps the last one, which sharpens the
+details: nearly as crisp as 4, with a quarter less of the model's work; *2* halves it but looks visibly softer.
+An RTX 4090 makes about 8.5 frames/s with 4 steps and 17 with 2 (measured with the 8-bit options and the light
+decoder; real time is 16), so with 4 steps replies start later and longer replies pause between clips. vidcomp
+uses cuDNN's attention kernel, about 1.6 times faster than the one PyTorch picks on Windows (the model about 16%
+faster overall, measured on an RTX 3060), and writes each clip in the background while the next second of video
+is made. *Attention: SageAttention* (experimental) computes attention, the largest part of the work, with 8-bit
+kernels. Its
 video decoder needs about 6 GB of working memory on top of the model; on cards that lack it, the model and its
 cache wait in system memory while each second of video decodes (about half a second more each time). With a large
 language model on the same card it may not fit at all; *Settings > Status* shows the memory. *8-bit model* (on by

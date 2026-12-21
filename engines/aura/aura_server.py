@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -197,18 +198,37 @@ class Writer:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.frames = 0
+        # Frames go to ffmpeg from a thread, so the GPU goes on with the next chunk meanwhile
+        # (writing takes about a tenth of the video's length: as much as a fast GPU's margin).
+        self.q = queue.Queue(maxsize=8)
+        self.error = None
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+
+    def _pump(self):
+        while True:
+            data = self.q.get()
+            if data is None:
+                return
+            if self.error is None:
+                try:
+                    self.proc.stdin.write(data)
+                except Exception as ex:      # keep draining the queue, so write() never blocks
+                    self.error = ex
 
     def write(self, frames: np.ndarray):
-        self.proc.stdin.write(np.ascontiguousarray(frames).tobytes())
+        self.q.put(np.ascontiguousarray(frames).tobytes())
         self.frames += len(frames)
 
     def close(self):
+        self.q.put(None)
+        self.thread.join()
         try:
             self.proc.stdin.close()
         except Exception:
             pass
-        if self.proc.wait() != 0:
-            raise RuntimeError("ffmpeg failed to write the clip")
+        if self.proc.wait() != 0 or self.error is not None:
+            raise RuntimeError("ffmpeg failed to write the clip" + (f": {self.error}" if self.error else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +303,34 @@ class Int8Linear(torch.nn.Module):
         return F.linear(x, w, self.bias)
 
 
+def _sage_attention(q, k, v):
+    """AURA's attention with SageAttention (int8 queries and keys, Triton kernels): [B, L, heads, d].
+    Short contexts (the text, 17 tokens) keep PyTorch's attention."""
+    from sageattention import sageattn
+    if k.shape[1] < 256:
+        return _SDPA_ATTENTION(q, k, v)
+    q, k, v = (u.to(torch.bfloat16).contiguous() for u in (q, k, v))
+    return sageattn(q, k.clone(), v, tensor_layout="NHD")     # (it subtracts the key mean in place)
+
+
+_SDPA_ATTENTION = None
+
+
+def use_sage_attention() -> bool:
+    """Route AURA's attention through SageAttention, if it is installed."""
+    global _SDPA_ATTENTION
+    try:
+        import sageattention  # noqa: F401
+    except Exception as ex:
+        log(f"SageAttention is not available ({ex}); using PyTorch's attention")
+        return False
+    import aura.model as M
+    if _SDPA_ATTENTION is None:
+        _SDPA_ATTENTION = M.attention
+    M.attention = torch.compiler.disable(_sage_attention)
+    return True
+
+
 class Int8Slots:
     """One layer's cached keys or values as 8-bit integers, with a scale per token and head: half
     the memory of bfloat16. AURA's attention block writes a chunk's slot (cache[:, a:b] = k) and
@@ -352,7 +400,7 @@ def video_rate(feat: torch.Tensor, fps: int, n: int) -> torch.Tensor:
 
 class Aura:
     def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False,
-                 kv8=False, light_decoder=False):
+                 kv8=False, light_decoder=False, sage=False):
         from aura.configs import CONFIGS
         from aura.model import AuraDiT
         from aura.pipeline import FlowSchedule
@@ -410,9 +458,12 @@ class Aura:
         self.audio = (MimiAudio if audio == "mimi" else W2VAudio)(self.audio_device)
         self.context = load_file(PROMPT)["default"].to(self.dev)
         self.schedule = FlowSchedule()
-        # 4 denoising steps per chunk, as distilled; 2 (the 1st and 3rd) look nearly the same, at
-        # about half the model's time
-        self.steps = tuple(cfg.denoising_steps) if steps >= 4 else tuple(cfg.denoising_steps[::2])
+        # 4 denoising steps per chunk, as distilled (1000, 745, 498, 255). 3 keeps the first two and the
+        # last, low-noise one that sharpens the details: nearly as crisp, a quarter less model time
+        # (compared on the same seed; dropping 498 looks better than dropping 745). 2 (1000, 498)
+        # halves it, visibly softer.
+        ds = tuple(cfg.denoising_steps)
+        self.steps = ds if steps >= 4 else (ds[0], ds[1], ds[-1]) if steps == 3 else ds[::2]
         self.full_frame = bool(full_frame)
         self.fps = float(cfg.fps)       # the playback rate
         self.speed = 0.0                # measured frames per second
@@ -428,6 +479,7 @@ class Aura:
         self.decode_group = cfg.vae_decode_group if total >= 40 else 1
         self.int8 = bool(quant)
         self.kv8 = bool(kv8)
+        self.sage = bool(sage) and use_sage_attention()
         # The light decoder: TAEHV, a small network trained to decode the same latents as the Wan VAE,
         # with about 0.7 GB of working memory instead of about 6 GB at 576 px, and about 20 times faster
         # (measured: 32 dB PSNR from the full decoder's frames, a little softer). The full VAE
@@ -444,6 +496,7 @@ class Aura:
             log("the light video decoder is not installed (setup_tasks.py aura-taehv): using the full one")
         self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps" + (", 8-bit" if quant else "")
                         + (", 8-bit KV cache" if kv8 else "") + (", light decoder" if self.tae is not None else "")
+                        + (", SageAttention" if self.sage else "")
                         + (", compiled" if compile_model else "")
                         + (", audio on the processor" if audio_cpu else ""))
         log(f"model loaded in {time.time() - t0:.1f}s")
@@ -601,7 +654,14 @@ class Aura:
         self.vae.model.clear_cache()
         lat_h, lat_w = self.lat
         left, t_gen = n_frames, 0.0
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        # Attention is about two thirds of the model's time. PyTorch's Windows builds lack its
+        # FlashAttention kernel and fall back to "memory-efficient" attention; cuDNN's is about 1.6x
+        # faster at these sizes, with the same accuracy (measured). torch.compile bakes in the kernel
+        # chosen while it compiles, so this applies to the compiled blocks too.
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        backends = [SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION,
+                    SDPBackend.MATH]
+        with torch.autocast("cuda", dtype=torch.bfloat16), sdpa_kernel(backends, set_priority=True):
             for r in range(chunks):
                 torch.cuda.synchronize()
                 t0 = time.perf_counter()
@@ -823,7 +883,7 @@ def _check_installed(size):
 
 def _make(args) -> Aura:
     return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8, args.kv8,
-                args.light_decoder)
+                args.light_decoder, args.sage)
 
 
 def _load(args):
@@ -878,11 +938,12 @@ def main():
     ap.add_argument("--model", default="1.3b", choices=list(MODELS))
     ap.add_argument("--warmup", default="", help="avatar image to warm up with")
     ap.add_argument("--no-compile", action="store_true", help="skip torch.compile: starts faster, runs slower")
-    ap.add_argument("--steps", type=int, default=4, choices=[2, 4], help="denoising steps per chunk (2 = faster)")
+    ap.add_argument("--steps", type=int, default=4, choices=[2, 3, 4], help="denoising steps per chunk (fewer = faster)")
     ap.add_argument("--audio-cpu", action="store_true", help="run the audio encoder on the CPU (GPU memory saver)")
     ap.add_argument("--int8", action="store_true",
                     help="keep the model's big layers as 8-bit integers: about half the model's GPU memory")
     ap.add_argument("--kv8", action="store_true", help="keep the KV cache as 8-bit integers: half its GPU memory")
+    ap.add_argument("--sage", action="store_true", help="SageAttention: faster attention (int8 queries and keys)")
     ap.add_argument("--light-decoder", action="store_true",
                     help="decode the video with TAEHV: about 0.7 GB of working memory instead of about 6 GB")
     ap.add_argument("--crop-only", action="store_true",

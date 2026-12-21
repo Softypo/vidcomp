@@ -20,7 +20,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (k === "muted") { el.muted = true; el.setAttribute("muted", ""); }
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of kids.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return el;
 }
 
@@ -379,7 +379,7 @@ const TABS = {
               ? [h("div", { class: "stat" }, h("span", { class: "muted" }, "State"), inUse(u)),
                  h("div", { class: "stat" }, h("span", { class: "muted" }, "Models"), h("span", {}, "AURA-1.3B" + (u.has_5b ? ", AURA-5B" : ""))),
                  u.has_5b ? null : working(u.install_5b) || [
-                   h("p", { class: "muted small" }, "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090) " +
+                   h("p", { class: "muted small" }, "Optional: AURA-5B, sharper (up to 960 px) at 25 frames/s. It needs about 18 GB of GPU memory (an RTX 4090), roughly 12 GB with the 8-bit options and the light decoder (an estimate), " +
                      "and renders well below real time, so replies start later. Downloads about 27 GB once (kept as 16 GB). Non-commercial license (Snap Inc.)."),
                    h("div", { class: "actions" }, h("button", { onclick: (e) => busy(e.target, () => api("/api/engines/aura5b/install", { method: "POST" })) },
                      u.install_5b && u.install_5b.state === "failed" && u.install_5b.kind !== "uninstall" ? "Retry the AURA-5B download" : "Download AURA-5B"))],
@@ -502,7 +502,7 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
-    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false }, av.aura || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false, sage: false }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
@@ -583,14 +583,17 @@ const TABS = {
                   ? h("span", { style: "color:var(--warn)" }, "AURA-5B is not downloaded: ", h("a", { href: "#status" }, "download it on the Status page"), ` (about 27 GB). Until then ${dittoInstalled || fhInstalled ? fallback : "no renderer"} is used.`)
                   : "5B: sharper and smoother, but needs about 18 GB of GPU memory (an RTX 4090 with a small or no local language model) " +
                     "and renders well below real time, so replies start later. Both are for non-commercial use only."),
-              field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [2, "2 (nearly as good, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
-                "The model's work per chunk of video. 2 steps halve it; the face looks nearly the same."),
+              field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [3, "3 (nearly as crisp, about 1.3x faster)"], [2, "2 (softer, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
+                "The model's work per chunk of video. 3 steps skip one of the middle steps and keep the last one, which sharpens the details; 2 steps halve the work but look softer."),
               field("8-bit model", select(av.aura, "int8", [["true", "On (half the model's GPU memory)"], ["false", "Off"]], (v) => { av.aura.int8 = v === "true"; }),
                 "Keeps the model's large layers as 8-bit numbers: about 1.4 GB less GPU memory for AURA-1.3B and 5 GB less for AURA-5B, " +
                 "for example to share the card with a large language model. The video looks nearly the same. The model files stay as they are."),
               field("8-bit memory of past frames", select(av.aura, "kv8", [["true", "On (half its GPU memory)"], ["false", "Off"]], (v) => { av.aura.kv8 = v === "true"; }),
                 "AURA remembers the last few chunks of video (its KV cache) to keep the motion smooth. As 8-bit numbers this takes about 1.5 GB less " +
                 "GPU memory for AURA-1.3B (2 GB less for AURA-5B), about 6% slower; the video looks nearly the same."),
+              field("Attention", select(av.aura, "sage", [["false", "Standard"], ["true", "SageAttention (faster, experimental)"]], (v) => { av.aura.sage = v === "true"; }),
+                "Attention is the largest part of AURA's work. SageAttention computes it with 8-bit numbers in fast GPU kernels, " +
+                "which is usually much faster on RTX 30 and 40 cards with very little change to the picture."),
               field("Video decoder", select(av.aura, "light_decoder", [["false", "Full (sharpest)"], ["true", "Light (TAEHV: much less GPU memory, faster)"]], (v) => { av.aura.light_decoder = v === "true"; }),
                 "The decoder turns the model's output into pictures. The full one needs about 6 GB of working memory at 576 px; " +
                 "the light one (TAEHV, a small network trained to imitate it) about 0.7 GB, and it is about 20 times faster; fine lines are a little softer."),

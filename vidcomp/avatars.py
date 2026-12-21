@@ -92,6 +92,7 @@ AURA = EngineProcess(
                     + (["--int8"] if _aura_cfg().get("int8", True) else [])
                     + (["--kv8"] if _aura_cfg().get("kv8", True) else [])
                     + (["--light-decoder"] if _aura_cfg().get("light_decoder", False) else [])
+                    + (["--sage"] if _aura_cfg().get("sage", False) else [])
                     + ([] if _aura_cfg().get("full_frame", True) else ["--crop-only"])
                     + (["--audio-cpu"] if gpu.saver() else []),
     port_fn=lambda: int(_aura_cfg().get("port", 8904)),
