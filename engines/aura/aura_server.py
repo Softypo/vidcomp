@@ -284,8 +284,9 @@ class Int8Linear(torch.nn.Module):
     error, close to bfloat16's own rounding), so quality stays and only memory changes.
 
     With `math` (--int8-math), the multiply itself runs in 8 bits too: each input row is scaled to
-    8-bit integers and multiplied on the GPU's int8 units (about 1.8x faster than bfloat16, measured
-    on AURA's layers with torch.compile). To keep that accurate, inputs and weights are first
+    8-bit integers and multiplied on the GPU's int8 units (about 1.8x faster than bfloat16 per layer,
+    the whole model 1.5x, measured on an RTX 3060 with torch.compile; without compiling, the extra
+    steps make it slower). To keep that accurate, inputs and weights are first
     rotated by a regular Hadamard matrix in groups of 256 (as ConvRot does): the rotation spreads
     the few very large input values over their group, so 8 bits resolve the rest (about 1.2% error
     per layer instead of 5% without it). The rotation is orthogonal, so the result is unchanged."""
@@ -801,8 +802,9 @@ class Aura:
             if w.frames > 30:
                 self.speed = fps if self.speed == 0 else 0.7 * self.speed + 0.3 * fps
             if deadline is not None and min(self.used, default=4) < len(self.steps):
-                log(f"a clip would have been late: {self.used.count(len(self.steps))} of {len(self.used)} "
-                    f"chunks at {len(self.steps)} steps, the rest at {min(self.used)}-{max(self.used)}")
+                fewer = [u for u in self.used if u < len(self.steps)]
+                log(f"a clip would have been late: {len(fewer)} of {len(self.used)} chunks made with fewer steps "
+                    f"({', '.join(map(str, fewer))} instead of {len(self.steps)})")
             return {"ok": True, "frames": w.frames, "seconds": round(dt, 2), "fps": round(fps, 1),
                     "steps": round(sum(self.used) / max(1, len(self.used)), 2)}
 

@@ -202,7 +202,10 @@ decoder; real time is 16), so with 4 steps replies start later and longer replie
 uses cuDNN's attention kernel, about 1.6 times faster than the one PyTorch picks on Windows (the model about 16%
 faster overall, measured on an RTX 3060), and writes each clip in the background while the next second of video
 is made. *Attention: SageAttention* (experimental) computes attention, the largest part of the work, with 8-bit
-kernels. *When a clip would be late* (default: use 3 steps where needed) lets AURA trade a little sharpness for
+kernels. *8-bit math* (on by default, with the 8-bit model and *Compile*) also runs the model's large
+multiplications on the GPU's 8-bit integer units, after rotating the inputs as ConvRot does to keep them accurate:
+the model about 1.5 times faster on an RTX 3060 (5.9 s per chunk instead of 9.0), the face the same to the eye
+(36 dB against full precision, 38 without it). *When a clip would be late* (default: use 3 steps where needed) lets AURA trade a little sharpness for
 time: the app tells it how long the clips already queued will play, and it makes the seconds that would not be
 ready in time with fewer steps, instead of pausing between phrases. Its
 video decoder needs about 6 GB of working memory on top of the model; on cards that lack it, the model and its

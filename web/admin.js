@@ -502,7 +502,7 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
-    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false, sage: false, min_steps: 3 }, av.aura || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true, kv8: true, light_decoder: false, sage: false, min_steps: 3, int8_math: true }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
@@ -595,6 +595,9 @@ const TABS = {
               field("8-bit memory of past frames", select(av.aura, "kv8", [["true", "On (half its GPU memory)"], ["false", "Off"]], (v) => { av.aura.kv8 = v === "true"; }),
                 "AURA remembers the last few chunks of video (its KV cache) to keep the motion smooth. As 8-bit numbers this takes about 1.5 GB less " +
                 "GPU memory for AURA-1.3B (2 GB less for AURA-5B), about 6% slower; the video looks nearly the same."),
+              field("8-bit math", select(av.aura, "int8_math", [["true", "On (about 1.5x faster)"], ["false", "Off"]], (v) => { av.aura.int8_math = v === "true"; }),
+                "With the 8-bit model and Compile on: the model's large multiplications also run in 8 bits, on the GPU's fast integer units. " +
+                "The inputs are first rotated (as ConvRot does) to keep it accurate; the face looks the same. Ignored when either is off."),
               field("Attention", select(av.aura, "sage", [["false", "Standard"], ["true", "SageAttention (faster, experimental)"]], (v) => { av.aura.sage = v === "true"; }),
                 "Attention is the largest part of AURA's work. SageAttention computes it with 8-bit numbers in fast GPU kernels, " +
                 "which is usually much faster on RTX 30 and 40 cards with very little change to the picture."),
