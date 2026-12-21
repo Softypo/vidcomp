@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,7 @@ import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from PIL import Image, ImageOps  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
+from safetensors import safe_open  # noqa: E402
 from safetensors.torch import load_file  # noqa: E402
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -246,6 +248,37 @@ class W2VAudio:
         return torch.cat(hidden)[:, ::2].float()
 
 
+# The model's big linear layers (attention, feed-forward, audio injector, text embedding): they only run
+# under bfloat16 autocast, so they are stored as bfloat16 (setup_tasks) or, with --int8, as 8-bit integers.
+QUANT_LAYERS = re.compile(r"^(blocks\.\d+\.(self_attn|cross_attn)\.[qkvo]|blocks\.\d+\.ffn\.[02]"
+                          r"|audio_injector\.injector\.\d+\.[qkvo]|text_embedding\.[02])$")
+
+
+class Int8Linear(torch.nn.Module):
+    """A linear layer kept as 8-bit integers with one scale per output row: half the GPU memory of
+    bfloat16. Each call expands the weight to bfloat16 for the matrix multiply (about 1% weight
+    error, close to bfloat16's own rounding), so quality stays and only memory changes."""
+
+    def __init__(self, n_in: int, n_out: int, bias: bool = True):
+        super().__init__()
+        self.in_features, self.out_features = n_in, n_out
+        self.register_buffer("qweight", torch.empty(n_out, n_in, dtype=torch.int8))
+        self.register_buffer("scale", torch.empty(n_out, 1, dtype=torch.float32))
+        self.bias = torch.nn.Parameter(torch.empty(n_out, dtype=torch.bfloat16)) if bias else None
+
+    @staticmethod
+    def quantize(w: torch.Tensor):
+        w = w.float()
+        scale = w.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
+        return (w / scale).round_().clamp_(-127, 127).to(torch.int8), scale
+
+    def forward(self, x):
+        w = (self.qweight * self.scale).to(torch.bfloat16)
+        if not torch.is_autocast_enabled():
+            x = x.to(w.dtype)
+        return F.linear(x, w, self.bias)
+
+
 def _host(t: torch.Tensor) -> torch.Tensor:
     """Pinned (page-locked) system memory copies faster to and from the GPU, but Windows may not
     grant much of it; ordinary memory works too, only slower."""
@@ -270,7 +303,7 @@ def video_rate(feat: torch.Tensor, fps: int, n: int) -> torch.Tensor:
 
 
 class Aura:
-    def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4):
+    def __init__(self, size="1.3b", compile_model=False, audio_cpu=False, full_frame=True, steps=4, int8=False):
         from aura.configs import CONFIGS
         from aura.model import AuraDiT
         from aura.pipeline import FlowSchedule
@@ -294,8 +327,26 @@ class Aura:
         self.vae = vae_cls(vae_pth=os.path.join(CK, vae_file), dtype=cfg.vae_dtype, device=self.dev)
         with torch.device("meta"):
             self.model = AuraDiT(cfg)
-        state = load_file(os.path.join(CK, ckpt), device="cuda")
-        state = {k: v for k, v in state.items() if not k.startswith("frame_packer.")}
+            quant = set()
+            if int8:
+                for name, mod in list(self.model.named_modules()):
+                    if isinstance(mod, torch.nn.Linear) and QUANT_LAYERS.match(name):
+                        parent, attr = name.rsplit(".", 1)
+                        setattr(self.model.get_submodule(parent), attr,
+                                Int8Linear(mod.in_features, mod.out_features, mod.bias is not None))
+                        quant.add(name)
+        state = {}
+        with safe_open(os.path.join(CK, ckpt), "pt", device="cuda") as f:     # one tensor at a time
+            for k in f.keys():
+                if k.startswith("frame_packer."):
+                    continue
+                t = f.get_tensor(k)
+                layer, kind = k.rsplit(".", 1)
+                if kind == "weight" and layer in quant:
+                    state[layer + ".qweight"], state[layer + ".scale"] = Int8Linear.quantize(t)
+                    del t
+                else:
+                    state[k] = t
         state["trainable_cond_mask.weight"] = state["trainable_cond_mask.weight"][:2]
         self.model.load_state_dict(state, assign=True)
         del state
@@ -326,7 +377,9 @@ class Aura:
         # through the same causal cache) gives the same frames with a fraction of the memory.
         total = torch.cuda.get_device_properties(0).total_memory / 2**30
         self.decode_group = cfg.vae_decode_group if total >= 40 else 1
-        self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps" + (", compiled" if compile_model else "")
+        self.int8 = bool(quant)
+        self.decoder = (f"AURA-{size.upper()}, {len(self.steps)} steps" + (", 8-bit" if quant else "")
+                        + (", compiled" if compile_model else "")
                         + (", audio on the processor" if audio_cpu else ""))
         log(f"model loaded in {time.time() - t0:.1f}s")
 
@@ -366,8 +419,9 @@ class Aura:
         # 576 px, Wan 2.2 at 960 px, about 16 GB) for its frame cache and working memory. Without
         # that much free, the KV cache (3-4 GB), then the model too, wait in system memory while
         # each chunk decodes; the GPU would otherwise spill into shared memory and run many times
-        # slower.
-        need = (6.0 if not self.v22 else 6.5) * 2**30 * (gw * gh) / (576 * 576) + 1.0 * 2**30
+        # slower. The margin (2.5 GB) matters: with less, the allocator keeps freeing and re-making its
+        # blocks near the budget, and decoding takes almost twice as long (measured on a 12 GB card).
+        need = (6.0 if not self.v22 else 6.5) * 2**30 * (gw * gh) / (576 * 576) + 2.5 * 2**30
         free = self.budget - torch.cuda.memory_allocated()
         kv_bytes = sum(t.numel() * t.element_size() for t in self.kv.k + self.kv.v)
         self.park_kv = free < need
@@ -375,7 +429,7 @@ class Aura:
         if self.park_kv and self.kv_host is None:
             self.kv_host = [_host(torch.empty_like(t, device="cpu")) for t in self.kv.k + self.kv.v]
         if self.park_model and self.model_host is None:
-            self.model_host = [_host(p.data.to("cpu")) for p in self.model.parameters()]
+            self.model_host = [_host(p.data.to("cpu")) for p in self._weights()]
         self.image_key = key
         log(f"GPU memory: {free / 2**30:.1f} GB free of a {self.budget / 2**30:.1f} GB budget; the decoder needs about "
             f"{need / 2**30:.1f} GB" + ("; while each chunk decodes, the KV cache" + (" and the model wait" if self.park_model
@@ -395,15 +449,19 @@ class Aura:
             kv.k = [None] * n
             kv.v = [None] * n
             if self.park_model:
-                for p, h in zip(self.model.parameters(), self.model_host):
+                for p, h in zip(self._weights(), self.model_host):
                     p.data = h
         else:
             if self.park_model:
-                for p, h in zip(self.model.parameters(), self.model_host):
+                for p, h in zip(self._weights(), self.model_host):
                     p.data = h.to(self.dev, non_blocking=True)
             gpu = [h.to(self.dev, non_blocking=True) for h in self.kv_host]
             kv.k, kv.v = gpu[:n], gpu[n:]
             torch.cuda.synchronize()
+
+    def _weights(self):
+        """Everything the model keeps on the GPU: parameters, and the 8-bit layers' buffers."""
+        return [*self.model.parameters(), *self.model.buffers()]
 
     def _decode(self, latents, first: bool) -> torch.Tensor:
         """One chunk of latents [C, F, h, w] -> video [3, frames, H, W], continuing the causal VAE."""
@@ -664,7 +722,7 @@ def _check_installed(size):
 
 
 def _make(args) -> Aura:
-    return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps)
+    return Aura(args.model, not args.no_compile, args.audio_cpu, not args.crop_only, args.steps, args.int8)
 
 
 def _load(args):
@@ -721,6 +779,8 @@ def main():
     ap.add_argument("--no-compile", action="store_true", help="skip torch.compile: starts faster, runs slower")
     ap.add_argument("--steps", type=int, default=4, choices=[2, 4], help="denoising steps per chunk (2 = faster)")
     ap.add_argument("--audio-cpu", action="store_true", help="run the audio encoder on the CPU (GPU memory saver)")
+    ap.add_argument("--int8", action="store_true",
+                    help="keep the model's big layers as 8-bit integers: about half the model's GPU memory")
     ap.add_argument("--crop-only", action="store_true",
                     help="output only the animated box instead of the whole picture")
     ap.add_argument("--selftest", action="store_true", help="load, render one clip, exit")

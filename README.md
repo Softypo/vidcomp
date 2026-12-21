@@ -200,7 +200,11 @@ five times faster (an estimate from the cards' compute, not measured), still bel
 later and longer replies pause between clips. Its
 video decoder needs about 6 GB of working memory on top of the model; on cards that lack it, the model and its
 cache wait in system memory while each second of video decodes (about half a second more each time). With a large
-language model on the same card it may not fit at all; *Settings > Status* shows the memory.
+language model on the same card it may not fit at all; *Settings > Status* shows the memory. *8-bit model* (on by
+default; *Settings > Avatars*, under AURA) keeps the model's large layers as 8-bit numbers, expanded layer by layer as they
+run: 1.4 GB less GPU memory for AURA-1.3B (its peak on an RTX 3060 drops from about 9.1 to 7.7 GB) and 5 GB less
+for AURA-5B, at the same speed, with frames nearly identical to the full model's (39 dB PSNR, measured). It is
+made from the installed model as it loads, so no other file is needed.
 AURA-5B is a larger, optional model (*Download AURA-5B* on the Status page, 27 GB, kept as 16 GB): up to 960 px at
 25 frames/s, but it needs a 24 GB card with nothing else on it and renders many times slower than real time.
 AURA's models are for non-commercial use only (AURA-1.3B: CC BY-NC 4.0; AURA-5B: Snap Inc. non-commercial license).

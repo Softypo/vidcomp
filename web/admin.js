@@ -502,7 +502,7 @@ const TABS = {
     const renderer = h("div", { class: "card" });
     const av = S.avatar;
     av.flashhead = Object.assign({ port: 8903, compile: true, steps: 4, full_frame: true, upscale: false }, av.flashhead || {});
-    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true }, av.aura || {});
+    av.aura = Object.assign({ port: 8904, model: "1.3b", steps: 4, compile: true, full_frame: true, int8: true }, av.aura || {});
     av.engine = av.engine || "ditto";
     const startEngine = av.engine;
     const boot = await api("/api/bootstrap").catch(() => ({}));
@@ -585,6 +585,9 @@ const TABS = {
                     "and renders well below real time, so replies start later. Both are for non-commercial use only."),
               field("Denoising steps", select(av.aura, "steps", [[4, "4 (best)"], [2, "2 (nearly as good, about 1.6x faster)"]], (v) => { av.aura.steps = Number(v); }),
                 "The model's work per chunk of video. 2 steps halve it; the face looks nearly the same."),
+              field("8-bit model", select(av.aura, "int8", [["true", "On (half the model's GPU memory)"], ["false", "Off"]], (v) => { av.aura.int8 = v === "true"; }),
+                "Keeps the model's large layers as 8-bit numbers: about 1.4 GB less GPU memory for AURA-1.3B and 5 GB less for AURA-5B, " +
+                "for example to share the card with a large language model. The video looks nearly the same. The model files stay as they are."),
               field("Compile for this GPU", select(av.aura, "compile", [["true", "On (faster)"], ["false", "Off (starts sooner)"]], (v) => { av.aura.compile = v === "true"; }),
                 "On: the very first start takes a few extra minutes; later starts reuse the result. Changing a setting here restarts the renderer."),
               field("Picture", select(av.aura, "full_frame", [["true", "The whole picture, like DITTO"], ["false", "Only the animated box"]], (v) => { av.aura.full_frame = v === "true"; }),

@@ -160,6 +160,7 @@ avatar:
     steps: 4             # 4 | 2 (about 1.6x faster, nearly the same look)
     compile: true        # faster; the very first start compiles for a few minutes
     full_frame: true     # true = the whole picture, like DITTO | false = only the animated box
+    int8: true           # the model's big layers as 8-bit numbers: half its GPU memory, same speed and look
 
 memory:
   enabled: true
