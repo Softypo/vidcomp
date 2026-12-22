@@ -602,8 +602,12 @@ def delete_memory(cid: str, idx: int):
 
 
 @app.put("/api/memory/{cid}/{idx}")
-async def switch_memory(cid: str, idx: int, request: Request):
-    memory.set_on(cid, idx, bool((await request.json()).get("on", True)))
+async def change_memory(cid: str, idx: int, request: Request):
+    body = await request.json()
+    if "text" in body:
+        memory.set_text(cid, idx, str(body["text"]))
+    if "on" in body:
+        memory.set_on(cid, idx, bool(body["on"]))
     return memory.notes(cid)
 
 

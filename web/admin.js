@@ -902,12 +902,35 @@ const TABS = {
     const M = S.memory;
     const sel = { c: chars[0]?.id };
     const box = h("div");
+    // Double-click a memory to edit it: Enter or clicking elsewhere saves, Esc cancels.
+    const edit = (td, n, i) => {
+      if (td.querySelector("textarea")) return;
+      let done = false;
+      const ta = h("textarea", { class: "mem-edit", rows: 2, "aria-label": "Edit memory" });
+      ta.value = n.text;
+      const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const t = ta.value.trim();
+        if (save && t && t !== n.text) await api(`/api/memory/${sel.c}/${i}`, { method: "PUT", json: { text: t } });
+        draw();
+      };
+      ta.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      };
+      ta.onblur = () => finish(true);
+      td.replaceChildren(ta);
+      ta.style.height = Math.max(ta.scrollHeight + 2, 40) + "px";
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
     const draw = async () => {
       const notes = await api(`/api/memory?character=${encodeURIComponent(sel.c)}`);
       const add = { t: "" };
       box.replaceChildren(
         h("table", { class: "list" }, h("tbody", {}, notes.length ? notes.map((n, i) => h("tr", { class: n.off ? "off" : null },
-          h("td", {}, n.text), h("td", { class: "muted small", style: "white-space:nowrap" }, new Date(n.t * 1000).toLocaleDateString()),
+          h("td", { class: "mem-text", title: "Double-click to edit", ondblclick: (e) => edit(e.currentTarget, n, i) }, n.text), h("td", { class: "muted small", style: "white-space:nowrap" }, new Date(n.t * 1000).toLocaleDateString()),
           h("td", { style: "text-align:right; white-space:nowrap" },
             h("label", { class: "switch", title: n.off ? "Off: kept, but the character does not see it. Click to switch it on." : "On: the character sees this memory. Click to switch it off without deleting it." },
               h("input", { type: "checkbox", checked: !n.off, "aria-label": "Use this memory",
@@ -924,7 +947,7 @@ const TABS = {
     main.replaceChildren(
       h("h1", {}, "Memory"),
       h("p", { class: "lead" }, "Facts each character keeps between conversations. The character saves them itself when you share something worth remembering. " +
-        "Switch a memory off to keep it without the character seeing it."),
+        "Switch a memory off to keep it without the character seeing it; double-click one to edit it."),
       h("div", { class: "card" }, h("div", { class: "form" },
         h("div", { class: "field" }, h("label", {}, "Long-term memory"), checkbox(M, "enabled", "Enabled")),
         field("Maximum notes per character", text(M, "max_notes", { type: "number" }))),

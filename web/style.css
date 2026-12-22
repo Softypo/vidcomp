@@ -321,6 +321,8 @@ body.admin { display: flex; min-height: 100vh; }
 table.list { width: 100%; border-collapse: collapse; }
 table.list td, table.list th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.list th { color: var(--muted); font-weight: 500; font-size: 12px; }
+table.list td.mem-text { cursor: text; }
+table.list textarea.mem-edit { min-height: 40px; resize: vertical; }
 table.list tr.off td:first-child { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
 /* an on/off switch: a checkbox drawn as a sliding pill */
 .switch { position: relative; display: inline-block; width: 34px; height: 20px; margin-right: 10px; vertical-align: middle; cursor: pointer; }

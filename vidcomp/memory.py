@@ -67,6 +67,18 @@ def set_on(cid: str, index: int, on: bool):
             _save(cid, items)
 
 
+def set_text(cid: str, index: int, text: str):
+    """Change a note's text (an empty text leaves it as it was)."""
+    text = (text or "").strip()
+    if not text:
+        return
+    with _lock:
+        items = notes(cid)
+        if 0 <= index < len(items):
+            items[index]["text"] = text
+            _save(cid, items)
+
+
 def clear(cid: str):
     with _lock:
         _save(cid, [])
