@@ -906,9 +906,14 @@ const TABS = {
       const notes = await api(`/api/memory?character=${encodeURIComponent(sel.c)}`);
       const add = { t: "" };
       box.replaceChildren(
-        h("table", { class: "list" }, h("tbody", {}, notes.length ? notes.map((n, i) => h("tr", {},
+        h("table", { class: "list" }, h("tbody", {}, notes.length ? notes.map((n, i) => h("tr", { class: n.off ? "off" : null },
           h("td", {}, n.text), h("td", { class: "muted small", style: "white-space:nowrap" }, new Date(n.t * 1000).toLocaleDateString()),
-          h("td", { style: "text-align:right" }, h("button", { class: "danger", onclick: async () => { await api(`/api/memory/${sel.c}/${i}`, { method: "DELETE" }); draw(); } }, "Forget")))) :
+          h("td", { style: "text-align:right; white-space:nowrap" },
+            h("label", { class: "switch", title: n.off ? "Off: kept, but the character does not see it. Click to switch it on." : "On: the character sees this memory. Click to switch it off without deleting it." },
+              h("input", { type: "checkbox", checked: !n.off, "aria-label": "Use this memory",
+                onchange: async (e) => { await api(`/api/memory/${sel.c}/${i}`, { method: "PUT", json: { on: e.target.checked } }); draw(); } }),
+              h("span", {})),
+            h("button", { class: "danger", onclick: async () => { await api(`/api/memory/${sel.c}/${i}`, { method: "DELETE" }); draw(); } }, "Forget")))) :
           h("tr", {}, h("td", { class: "muted" }, "Nothing remembered yet. Tell the character something about yourself.")))),
         h("div", { class: "actions" }, h("input", { type: "text", placeholder: "Add a memory, e.g. The user's name is Sam", style: "max-width:420px", oninput: (e) => { add.t = e.target.value; } }),
           h("button", { onclick: async () => { if (!add.t.trim()) return; await api(`/api/memory/${sel.c}`, { json: { text: add.t } }); draw(); } }, "Add"),
@@ -918,7 +923,8 @@ const TABS = {
     };
     main.replaceChildren(
       h("h1", {}, "Memory"),
-      h("p", { class: "lead" }, "Facts each character keeps between conversations. The character saves them itself when you share something worth remembering."),
+      h("p", { class: "lead" }, "Facts each character keeps between conversations. The character saves them itself when you share something worth remembering. " +
+        "Switch a memory off to keep it without the character seeing it."),
       h("div", { class: "card" }, h("div", { class: "form" },
         h("div", { class: "field" }, h("label", {}, "Long-term memory"), checkbox(M, "enabled", "Enabled")),
         field("Maximum notes per character", text(M, "max_notes", { type: "number" }))),

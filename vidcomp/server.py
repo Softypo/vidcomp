@@ -601,6 +601,12 @@ def delete_memory(cid: str, idx: int):
     return memory.notes(cid)
 
 
+@app.put("/api/memory/{cid}/{idx}")
+async def switch_memory(cid: str, idx: int, request: Request):
+    memory.set_on(cid, idx, bool((await request.json()).get("on", True)))
+    return memory.notes(cid)
+
+
 @app.post("/api/memory/{cid}/clear")
 def clear_memory(cid: str):
     memory.clear(cid)
