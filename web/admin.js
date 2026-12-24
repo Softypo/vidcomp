@@ -212,11 +212,36 @@ const AI_CFG = { 1: "1 (free)", 2: "2", 3: "3 (strict)" };
 const AI_CFG_HELP = "How closely the AI follows the motion description, and avoids camera moves, new objects and head " +
   "movement. 1 gives it the most freedom; 2 and 3 run the model twice per step, so they take longer. It lowers the odds " +
   "of unwanted actions but does not rule them out.";
-function bodyFields(obj, styles, wrap, styleHelp, note) {
+const OWN_HELP = "A video of this avatar made with another AI video generator, from this same picture. Best: it starts " +
+  "(and ends) on the picture, the camera and the background stay still, and the head stays in place. Any size or format " +
+  "(MP4, MOV, WEBM, GIF...): it is fitted onto the picture (lined up by matching details, so a reframed or bordered video " +
+  "still fits), its colours are matched, it plays at 24 frames/s, the first 12 seconds are used, and if it does not end " +
+  "where it starts, the ends are crossfaded so it loops. The talking face then covers the head, as with the AI styles.";
+// obj._ownFile: the video chosen in the file picker (uploaded on Save / Upload); own: the one already uploaded
+function bodyFields(obj, styles, wrap, styleHelp, note, own) {
   const extra = h("div");
   const cfg = () => wrap("Prompt strength (CFG)", range(obj, "body_cfg", 1, 3, 1, (v) => AI_CFG[v], 1), AI_CFG_HELP);
+  const ownPick = () => {
+    const now = own ? `In use: ${own.name}${own.seconds ? ` (${own.seconds} s${own.fit?.seconds ? `; the loop: ${own.fit.seconds} s` : ""})` : ""}. Choose another to replace it.`
+      : "No video uploaded yet; until then Simple is used.";
+    const fit = own?.fit;
+    const fitText = !fit ? "" : !fit.aligned
+      ? ` It could not be lined up with the picture (${fit.fit}), so it is placed centred: was it made from this picture?`
+      : fit.covered < 0.98 ? ` Lined up with the picture; it covers ${Math.round(fit.covered * 100)}% of it, the picture fills the edges.`
+      : " Lined up with the picture.";
+    const info = h("div", { class: "help" });
+    const show = () => {
+      info.textContent = obj._ownFile ? `Chosen: ${obj._ownFile.name}; it is uploaded when you save.` : now + fitText;
+      info.style.color = !obj._ownFile && fit && !fit.aligned ? "var(--warn)" : "";
+    };
+    const inp = h("input", { type: "file", accept: "video/*,.mkv,.gif", onchange: (e) => {
+      obj._ownFile = e.target.files[0] || null; obj._ownChosen?.(obj._ownFile); show(); } });
+    show();
+    return wrap("Video", inp, OWN_HELP, info);
+  };
   const drawExtra = () => extra.replaceChildren(...(
-    obj.body_style === "ai" ? [wrap("Motion", select(obj, "body_prompt", AI_PROMPTS), AI_PROMPT_HELP),
+    obj.body_style === "own" ? [ownPick()]
+      : obj.body_style === "ai" ? [wrap("Motion", select(obj, "body_prompt", AI_PROMPTS), AI_PROMPT_HELP),
                                wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP), cfg()]
       : obj.body_style === "ai_warp" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), STRENGTH_HELP), cfg()]
       : obj.body_style === "simple" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), STRENGTH_HELP)]
@@ -517,9 +542,10 @@ const TABS = {
     const dittoOnly = (msg) => (av.engine === "ditto" ? msg : msg + ". Only used by DITTO.");
     const motionOk = !!boot.avatar?.motion_installed;
     const ni = motionOk ? "" : " (not installed)";
-    const STYLES = [["off", "Off"], ["simple", "Simple"], ["ai_warp", "AI over simple" + ni], ["ai", "AI" + ni]];
+    const STYLES = [["off", "Off"], ["simple", "Simple"], ["ai_warp", "AI over simple" + ni], ["ai", "AI" + ni], ["own", "Your own video"]];
     const styleHelp = "Simple: gentle breathing, made in seconds. AI over simple: the same breathing redrawn by AI, good for drawings too. " +
       "AI: natural movement made by AI from the picture, best for photos; choose how much with Movement. " +
+      "Your own video: upload a video made with another AI video generator. " +
       (motionOk ? "AI styles take one to a few minutes per avatar." : "AI styles need the optional install on the Status page; until then they use Simple.");
     const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, body_prompt: "breathe", body_cfg: 1, face_area: null };
     let preview = null;      // the chosen picture's face and automatic area, for the face area editor
@@ -555,7 +581,14 @@ const TABS = {
           fd.append("body_level", up.body_level); fd.append("body_motion", up.body_motion);
           fd.append("body_prompt", up.body_prompt); fd.append("body_cfg", up.body_cfg);
           if (up.face_area) fd.append("face_area", JSON.stringify(up.face_area));
-          await api("/api/avatars", { method: "POST", body: fd }); toast("Added. The idle loop renders in the background."); TABS.avatars();
+          const own = up.body_style === "own" ? up._ownFile : null;
+          const a = await api("/api/avatars", { method: "POST", body: fd });
+          if (own) {
+            const vd = new FormData(); vd.append("video", own);
+            try { await api(`/api/avatars/${a.id}/body-video`, { method: "POST", body: vd }); }
+            catch (err) { toast(`Added, but the video was not taken: ${err.message}. Upload it again on the avatar's card.`); TABS.avatars(); return; }
+          }
+          toast("Added. The idle loop renders in the background."); TABS.avatars();
         }) }, "Upload"))),
       list,
       h("h2", {}, "Renderer"),
@@ -642,6 +675,7 @@ const TABS = {
 
     // the cards are drawn again every few seconds while something renders: an open Settings section stays open
     const openCards = new Set();
+    const ownFiles = new Map();    // body videos chosen on a card but not saved yet
     const draw = async () => {
       const items = await api("/api/avatars");
       const move = async (i, by) => {
@@ -652,7 +686,9 @@ const TABS = {
       };
       list.replaceChildren(...items.map((a, i) => {
         const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1,
-          body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1 };
+          body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1,
+          _ownFile: ownFiles.get(a.id) || null, _ownChosen: (f) => (f ? ownFiles.set(a.id, f) : ownFiles.delete(a.id)) };
+        if (ownFiles.has(a.id)) m.body_style = "own";     // a video chosen but not saved yet (the card was redrawn)
         const isAi = m.body_style.startsWith("ai");
         // on the cards the explanations are tooltips (hover the field or its "i"), so the cards stay compact
         const cardField = (label, control, help, note) => h("div", { class: "field", style: "margin-top:8px", title: help || null },
@@ -670,9 +706,19 @@ const TABS = {
             "How much the head moves while idle: 0 = still, 1 = natural, 2 = lively. Only used by DITTO."),
           ...bodyFields(m, STYLES, cardField, styleHelp,
             (av.engine === "flashhead" && av.flashhead?.full_frame === false) || (av.engine === "aura" && av.aura?.full_frame === false)
-              ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null),
+              ? h("div", { class: "help" }, "Needs Picture: the whole picture (Renderer below).") : null, a.body_own),
           h("div", { class: "actions" },
-            h("button", { onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}`, { method: "PUT", json: m }); toast("Saved"); draw(); }) }, "Save"),
+            h("button", { onclick: (e) => busy(e.target, async () => {
+              if (m.body_style === "own" && m._ownFile) {      // the video first: it switches the style itself
+                const vd = new FormData(); vd.append("video", m._ownFile);
+                await api(`/api/avatars/${a.id}/body-video`, { method: "POST", body: vd });
+                ownFiles.delete(a.id);
+              }
+              const { _ownFile, _ownChosen, ...settings } = m;
+              await api(`/api/avatars/${a.id}`, { method: "PUT", json: settings });
+              toast(_ownFile && m.body_style === "own" ? "Saved. The video is being fitted to the picture..." : "Saved"); draw();
+              clearInterval(timer); timer = setInterval(async () => { if (!(await draw())) clearInterval(timer); }, 4000);
+            }) }, "Save"),
             h("button", { title: a.idle_engine ? `The idle loop was made by ${a.idle_engine}. Make it again with the renderer in use.` : "Make the idle loop again",
               onclick: (e) => busy(e.target, async () => { await api(`/api/avatars/${a.id}/idle`, { method: "POST" }); draw(); }) }, "Redo idle"),
             h("button", { title: "Choose the part of the picture the talking face covers",

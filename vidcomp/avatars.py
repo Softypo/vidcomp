@@ -311,8 +311,23 @@ def ai_raw_path(aid: str) -> str:
     return os.path.join(_dir(aid), "body_ai_raw.mkv")
 
 
-# body movement styles: simple = the warp (vidcomp/body.py); ai_* = engines/motion (LTX-Video)
-BODY_STYLES = ("off", "simple", "ai_warp", "ai")
+def own_raw_path(aid: str) -> str:
+    """An uploaded body video, converted (placed on the picture, 24 fps), before the head is pinned."""
+    return os.path.join(_dir(aid), "body_own_raw.mkv")
+
+
+def own_src_path(aid: str, m: dict | None = None) -> str | None:
+    """The uploaded body video as it came, if there is one."""
+    f = (m if m is not None else _meta(aid)).get("body_own", {}).get("file")
+    p = os.path.join(_dir(aid), f) if f else None
+    return p if p and os.path.isfile(p) else None
+
+
+# body movement styles: simple = the warp (vidcomp/body.py); ai_* = engines/motion (LTX-Video);
+# own = a video made elsewhere (another AI video generator), uploaded on the avatar's card
+BODY_STYLES = ("off", "simple", "ai_warp", "ai", "own")
+OWN_VIDEO_TYPES = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif")
+OWN_VIDEO_MAX_MB = 500
 # the "ai" style's Movement slider: the motion engine's style for each step. The loop's length is
 # what reliably changes how much the AI moves (other prompts and extra pinned frames did not:
 # a take either barely moves or the AI invents an action), so there are two steps.
@@ -384,6 +399,8 @@ def _style_used(m: dict) -> str:
     st = body_style(m)
     if st.startswith("ai") and not motion_installed():
         return "simple"
+    if st == "own" and not m.get("body_own"):
+        return "simple"            # no video uploaded yet
     return AI_LEVELS[ai_level(m)] if st == "ai" else st
 
 
@@ -424,6 +441,8 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
         t = 0
     st = _style_used(m)
     extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
+    if st == "own":      # another upload: another loop
+        extra = f"|{m['body_own'].get('t', 0)}"
     if face_area(m):    # "t": the body moves right outside a drawn area (it used to keep a wide still band)
         extra += "|areat" + ",".join(map(str, face_area(m)))
     return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{m.get('idle_sig', '')}|{t}"
@@ -756,6 +775,7 @@ def get(aid: str) -> dict | None:
             "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_level": ai_level(m),
             "body_prompt": ai_prompt(m), "body_cfg": ai_cfg(m),
             "body_style_used": _style_used(m),
+            "body_own": ({k: m["body_own"].get(k) for k in ("name", "seconds", "fit")} if m.get("body_own") else None),
             "face_area": face_area(m),
             "created": m.get("created", 0),
             "order": m.get("order"),          # the place in the list (Settings > Avatars); None: after the others
@@ -1024,6 +1044,8 @@ def _make_body(aid: str, eng: str):
             body.build(image_path(aid), idle_path(aid, eng), body_path(aid, eng), mask_path(aid, eng),
                        float(m.get("body_motion", 1.0)), face=mine or info.get("face"), region=region,
                        exact=bool(drawn), log=lambda s: log.info(f"avatar {aid}: {s}"))
+        elif st == "own":
+            _make_own_body(aid, eng, m, mine or info.get("face"), region, bool(drawn))
         else:
             _make_ai_body(aid, eng, m, st, mine or info.get("face"), region, bool(drawn))
         m = _meta(aid)
@@ -1087,6 +1109,96 @@ def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exa
         _save_meta(aid, mm)
     body.save_mask(changed, img.size, mask_path(aid, eng))
     shutil.rmtree(work, ignore_errors=True)
+
+
+OWN_VERSION = 1      # bump when the conversion of uploaded videos changes
+
+
+def _helper_python() -> str:
+    """A Python with OpenCV for the motion engine's steps that need no model (an uploaded video):
+    the AI movement install's, else a renderer's (each has OpenCV, numpy and Pillow)."""
+    for name in ("motion", engine(), "ditto", "flashhead", "aura"):
+        if paths.engine_installed(name):
+            return paths.engine_python(name)
+    raise RuntimeError("no renderer installed to convert the video with")
+
+
+def _make_own_body(aid: str, eng: str, m: dict, face_box, region, exact: bool = False):
+    """An uploaded video as the body loop: converted once (placed on the picture, colours matched,
+    looping), then the head area pinned for this renderer, as with the AI's frames."""
+    import subprocess
+    from PIL import Image
+    src = own_src_path(aid, m)
+    if not src:
+        raise RuntimeError("the uploaded video is missing; upload it again")
+    sig = f"v{OWN_VERSION}|{m['body_own'].get('t', 0)}|img{int(os.path.getmtime(image_path(aid)))}"
+    reuse = os.path.isfile(own_raw_path(aid)) and m.get("body_own_sig") == sig
+    img = Image.open(image_path(aid)).convert("RGB")
+    changed = body.analyse(img, idle_path(aid, eng), face_box, region, exact)
+    work = os.path.join(paths.TMP, f"own_{aid}_{eng}")
+    os.makedirs(work, exist_ok=True)
+    Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
+    job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
+           "style": "own", "own_src": src, "out": body_path(aid, eng), "raw": own_raw_path(aid),
+           "reuse": reuse, "tight": bool(exact), "report": os.path.join(work, "report.json")}
+    with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
+        json.dump(job, f)
+    log.info(f"avatar {aid}: own body video: " + ("reusing its converted frames" if reuse else "converting it"))
+    with open(os.path.join(paths.LOGS, "motion.log"), "a", encoding="utf-8", errors="replace") as lf:
+        r = subprocess.run([_helper_python(), os.path.join(paths.ENGINES, "motion", "motion_engine.py"),
+                            os.path.join(work, "job.json")], stdout=lf, stderr=subprocess.STDOUT, timeout=1800,
+                           cwd=os.path.join(paths.ENGINES, "motion"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise RuntimeError(f"converting the uploaded video failed (exit {r.returncode}); see data\\logs\\motion.log")
+    if not reuse:
+        mm = _meta(aid)
+        mm["body_own_sig"] = sig
+        try:     # how it was fitted (lined up with the picture or not), for the card
+            with open(job["report"], encoding="utf-8") as f:
+                mm.setdefault("body_own", {})["fit"] = json.load(f)
+        except (OSError, ValueError):
+            pass
+        _save_meta(aid, mm)
+    body.save_mask(changed, img.size, mask_path(aid, eng))
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def _probe_video(path: str) -> float:
+    """The video's length in seconds (ffmpeg reads it); ValueError if it is not a video."""
+    import re
+    import subprocess
+    r = subprocess.run([body._ffmpeg(), "-hide_banner", "-i", path], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    err = r.stderr.decode(errors="replace")
+    if not re.search(r"Stream #.*Video:", err):
+        raise ValueError("not a video ffmpeg can read (use MP4, MOV, WEBM, MKV or GIF)")
+    d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    return int(d[1]) * 3600 + int(d[2]) * 60 + float(d[3]) if d else 0.0
+
+
+def set_own_video(aid: str, src: str, filename: str) -> dict:
+    """Store an uploaded body video and use it: body style "own" (the loop is made in the background)."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in OWN_VIDEO_TYPES:
+        raise ValueError(f"use a video file ({', '.join(OWN_VIDEO_TYPES)})")
+    secs = _probe_video(src)
+    if secs and secs < 0.5:
+        raise ValueError("the video is too short (it needs at least half a second)")
+    m = _meta(aid)
+    old = own_src_path(aid, m)
+    dst = os.path.join(_dir(aid), "body_own" + ext)
+    shutil.copyfile(src, dst + ".tmp")
+    if old and old != dst:
+        os.remove(old)
+    os.replace(dst + ".tmp", dst)
+    m["body_own"] = {"file": os.path.basename(dst), "name": os.path.basename(filename)[:120],
+                     "seconds": round(secs, 1), "t": time.time_ns()}
+    m.pop("body_own_sig", None)
+    m["body_style"] = "own"
+    _save_meta(aid, m)
+    log.info(f"avatar {aid}: own body video uploaded ({m['body_own']['name']}, {secs:.1f} s)")
+    queue_body(aid)
+    return get(aid)
 
 
 def _scan_faces():

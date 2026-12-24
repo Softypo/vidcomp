@@ -249,6 +249,7 @@ options; the arrows next to the name change the order of the cards):
 | Simple | The chest rises and falls and the arms sway slightly, by gently warping the picture (no AI model). 10-second loop | about 15 s, processor |
 | AI over simple | The same breathing, redrawn by an AI video model so cloth and skin move naturally. Works well for drawings and anime too. 5-second loop | 1 to 2 min, GPU |
 | AI | The AI model's own natural movements, made from the picture; starts and ends on it. Best for photos. Its **Movement** slider: *Calm* or *Lively* (below) | 1 to 3 min, GPU |
+| Your own video | A video you made from the picture with another AI video generator, uploaded on the card or the *Add an avatar* form (below) | 5 to 30 s, processor |
 
 *AI*'s **Movement** slider:
 
@@ -289,6 +290,20 @@ model or FlashHead holds much of the GPU, the first loop may take several minute
 details (a necklace, a fold of clothing) a little; the face itself always comes from the face renderer. Simple's
 warp does not know where the body ends, so background right next to the arms and chest moves along a little. With
 FlashHead or AURA, everything inside its face box stays still, so a close-up portrait gets little body movement.
+
+**Your own video.** Choose *Your own video* as the body movement, pick the video file and press *Save* (or
+*Upload* on the *Add an avatar* form). Make it from the avatar's own picture (image-to-video), ideally starting
+and ending on it, with a still camera and background and the head staying in place. Any format ffmpeg reads (MP4, MOV,
+WEBM, MKV, GIF; up to 500 MB) and any size or shape: vidcomp lines it up with the picture by matching details,
+so a generator that reframed it, zoomed in a little or added borders still fits; where it does not reach, the
+picture fills in. If it cannot be matched (another picture, or heavily changed), it is placed centred and the
+card says so. It is then turned into 24 frames/s with the picture's colour levels, and only its first 12 seconds
+are used. If it does not end where it started, its last half second is crossfaded into the start so it loops.
+The head area is then pinned to the picture, as with the AI styles. No model runs, so it needs neither the AI
+install nor the GPU. The upload is kept (`body_own.<ext>`, and the converted frames in `body_own_raw.mkv`), so
+switching renderers or moving the face area only redoes the last step; choosing another file replaces it, and
+the AI styles keep their own frames, so you can switch back and forth. The prompts vidcomp's own AI styles use
+are in `scripts/encode_prompts.py`.
 
 **Face area.** The *Face area* button on an avatar's card (or on the *Add an avatar* form, to set it before
 uploading: choose the image first) shows the picture with a box: inside it the talking face

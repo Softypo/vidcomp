@@ -367,6 +367,30 @@ async def edit_avatar(aid: str, request: Request):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/avatars/{aid}/body-video")
+async def upload_body_video(aid: str, video: UploadFile = File(...)):
+    """A body movement video made elsewhere (another AI video generator); it becomes the body loop."""
+    if avatars.get(aid) is None:
+        raise HTTPException(404, "unknown avatar")
+    tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(video.filename or '')[1]}")
+    size, limit = 0, avatars.OWN_VIDEO_MAX_MB * 2**20
+    try:
+        with open(tmp, "wb") as f:
+            while chunk := await video.read(2**20):
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError(f"the video is larger than {avatars.OWN_VIDEO_MAX_MB} MB")
+                f.write(chunk)
+        return await run_in_threadpool(avatars.set_own_video, aid, tmp, video.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 @app.get("/api/avatars/{aid}/area")
 def avatar_area(aid: str):
     if avatars.get(aid) is None:

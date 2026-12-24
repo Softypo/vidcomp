@@ -16,6 +16,9 @@ JOB.json:
             ai_calm   the AI breathing, first and last frame = the picture (5 s)
             ai_lively the same, 10 s: more movement
             (vidcomp shows these two as one style, "AI", with a Movement slider)
+            own       a video made elsewhere (another AI video generator), given as
+                      own_src: no model, so this style also runs in a renderer's
+                      Python (anything with OpenCV, numpy and Pillow)
   strength  warp strength for ai_warp (1 = as the simple warp, x2 inside)
   seed      the random seed (another seed: another take)
   prompt    optional: another motion description from prompts.safetensors
@@ -31,6 +34,8 @@ JOB.json:
             area is pinned (that last step depends on the renderer)
   reuse     true: take the frames from raw instead of making them again
             (switching renderers or moving the face area costs seconds)
+  own_src   for own: the uploaded video (any format ffmpeg reads)
+  report    for own, optional: a JSON file to write how the video was fitted to the picture
 
 The motion descriptions are encoded once with the model's T5 text encoder and
 ship as prompts.safetensors, so the 19 GB encoder is never needed here.
@@ -58,6 +63,8 @@ STYLES = {   # frames (24 fps, 8k+1), prompt
     "ai_calm": (121, "breathe"),
     "ai_lively": (241, "breathe"),
 }
+OWN_LONG_SIDE = 1024     # an uploaded video is kept sharper than the model's 768
+OWN_SECONDS = 12         # and at most this long (all its frames are held in memory)
 
 
 def log(msg):
@@ -123,6 +130,128 @@ def generate(pipe, im, style, warp=None, seed=0, prompt=None, cfg=1.0):
     return (np.clip(v, 0, 1) * 255).astype(np.uint8)[:-1]           # the last frame repeats the first
 
 
+def _align(first, still):
+    """The similarity transform (2x3) that puts a video frame onto the picture, from matching
+    features; None if no trustworthy match (then the frame is used centred, as it is)."""
+    import cv2
+    import numpy as np
+    g1, g2 = (cv2.cvtColor(x, cv2.COLOR_RGB2GRAY) for x in (first, still))
+    orb = cv2.ORB_create(5000)
+    k1, d1 = orb.detectAndCompute(g1, None)
+    k2, d2 = orb.detectAndCompute(g2, None)
+    if d1 is None or d2 is None or len(k1) < 20 or len(k2) < 20:
+        return None, "too few details to line it up"
+    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(d1, d2, k=2)
+    good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
+    if len(good) < 20:
+        return None, f"only {len(good)} matching points"
+    src = np.float32([k1[m.queryIdx].pt for m in good])
+    dst = np.float32([k2[m.trainIdx].pt for m in good])
+    M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+    n = int(inl.sum()) if inl is not None else 0
+    if M is None or n < 15:
+        return None, f"only {n} points agree"
+    scale = float(np.hypot(M[0, 0], M[1, 0]))
+    angle = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    # the video must cover (nearly) all of the picture: map the picture's corners back into the video
+    h, w = still.shape[:2]
+    inv = cv2.invertAffineTransform(M)
+    corners = np.float32([[0, 0], [w, 0], [0, h], [w, h]]) @ inv[:, :2].T + inv[:, 2]
+    fh, fw = first.shape[:2]
+    out = max(0.0, -corners[:, 0].min(), corners[:, 0].max() - fw, -corners[:, 1].min(), corners[:, 1].max() - fh) * scale
+    if not (0.5 < scale < 2.0) or abs(angle) > 10 or out > 0.08 * max(w, h):
+        return None, f"the match looks wrong (scale {scale:.2f}, {angle:.1f} degrees, {out:.0f} px short)"
+    return M, f"lined up with the picture ({n} points, scale {scale:.3f}, shift {M[0, 2]:.0f},{M[1, 2]:.0f} px)"
+
+
+def load_own(src, im, max_seconds=OWN_SECONDS):
+    """A video made elsewhere as this avatar's AI frames: 24 frames/s, at most max_seconds, placed on
+    the picture (cropped to its shape, or lined up with it by matching features, so a generator that
+    reframed or added borders still fits), its colours matched to the picture, and its ends
+    crossfaded when it does not end where it starts, so it loops."""
+    import subprocess
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from vidcomp import body
+    w, h = im.size
+    still = np.asarray(im)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # decoded large enough to cover the picture, keeping the video's own shape (ffmpeg applies its rotation)
+    vf = f"fps=24,scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,setsar=1"
+    probe = os.path.join(os.path.dirname(os.path.abspath(src)), "own_first.png")
+    r = subprocess.run([body._ffmpeg(), "-loglevel", "error", "-y", "-i", src, "-an", "-vf", vf, "-frames:v", "1", probe],
+                       capture_output=True, creationflags=flags)
+    if r.returncode != 0 or not os.path.isfile(probe):
+        raise SystemExit(f"ffmpeg cannot read the video: {r.stderr.decode(errors='replace')[-300:]}")
+    with Image.open(probe) as f0:
+        fw, fh = f0.size
+        first = np.asarray(f0.convert("RGB"))
+    os.remove(probe)
+    M, how = _align(first, still)
+    info = {"aligned": M is not None, "fit": how}
+    if M is None:     # centred, cropped to the picture's shape
+        log(f"own video: placed centred ({how})")
+        M = np.float32([[1, 0, -(fw - w) / 2], [0, 1, -(fh - h) / 2]])
+    else:
+        log(f"own video: {how}")
+    # where the video does not reach (a generator that zoomed in a little): the picture, with a soft edge
+    cov = cv2.warpAffine(np.ones((fh, fw), np.float32), M, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+    info["covered"] = round(float((cov > 0.5).mean()), 3)
+    if info["covered"] < 0.995:     # (a sub-pixel fringe from scaling: the edge pixels repeat instead)
+        cov = cv2.GaussianBlur(cv2.erode(cov, np.ones((9, 9), np.uint8)), (0, 0), 6)[..., None]
+        log(f"own video: it covers {info['covered']:.0%} of the picture; the picture fills the rest")
+    else:
+        cov = None
+    interp = cv2.INTER_AREA if M[0, 0] < 1 else cv2.INTER_CUBIC
+    place = lambda f: cv2.warpAffine(f, M, (w, h), flags=interp, borderMode=cv2.BORDER_REPLICATE)
+    # colours: the first frame's levels per channel onto the picture's (generators often shift them a
+    # little), measured where the video shows
+    sel = (cov[..., 0] > 0.99).reshape(-1) if cov is not None else slice(None)
+    a, b = place(first).reshape(-1, 3)[sel].astype(np.float32), still.reshape(-1, 3)[sel].astype(np.float32)
+    gain = np.clip(b.std(0) / np.maximum(a.std(0), 1e-3), 0.8, 1.25)
+    off = b.mean(0) - a.mean(0) * gain
+    lut = None
+    if np.abs(gain - 1).max() > 0.02 or np.abs(off).max() > 2:
+        lut = np.clip(np.arange(256, dtype=np.float32)[:, None] * gain + off, 0, 255).round().astype(np.uint8)
+        log(f"own video: colours matched to the picture (gain {np.round(gain, 3).tolist()}, offset {np.round(off, 1).tolist()})")
+    p = subprocess.Popen([body._ffmpeg(), "-loglevel", "error", "-i", src, "-t", str(max_seconds), "-an", "-vf", vf,
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, creationflags=flags)
+    frames, size = [], fw * fh * 3
+    while True:
+        b = p.stdout.read(size)
+        if len(b) < size:
+            break
+        f = place(np.frombuffer(b, np.uint8).reshape(fh, fw, 3))
+        if lut is not None:
+            f = np.stack([lut[f[..., c], c] for c in range(3)], -1)
+        if cov is not None:
+            f = (f * cov + still * (1 - cov)).round().astype(np.uint8)
+        frames.append(f)
+    p.wait()
+    if len(frames) < 12:
+        raise SystemExit("the video is too short (it needs at least half a second)")
+    v = np.stack(frames)
+    del frames
+    # the loop's seam: how far the last frame is from the first, against an ordinary step between frames
+    small = v[:, ::8, ::8].astype(np.float32).mean(-1)
+    step = float(np.median(np.abs(np.diff(small, axis=0)).mean((1, 2)))) + 0.05
+    seam = float(np.abs(small[-1] - small[0]).mean())
+    if seam < 0.5 * step:           # the generator ended on the first frame: it would show twice
+        v = v[:-1]
+        log("own video: it ends where it starts, a seamless loop")
+    elif seam > 2 * step:
+        n = max(2, min(12, len(v) // 4))      # up to half a second
+        t = (np.arange(1, n + 1, dtype=np.float32) / (n + 1))[:, None, None, None]
+        mix = (v[-n:].astype(np.float32) * (1 - t) + v[:n].astype(np.float32) * t).round().astype(np.uint8)
+        v = np.concatenate([mix, v[n:-n]])     # the end now runs into the start
+        log(f"own video: its end differs from its start ({seam:.1f} vs {step:.1f} per frame): crossfaded over {n} frames")
+        info["crossfaded"] = True
+    info["seconds"] = round(len(v) / 24, 1)
+    log(f"own video: {len(v)} frames ({len(v) / 24:.1f} s) at {w}x{h}")
+    return v, info
+
+
 def head_lock(frames, still, lock):
     """Pull the AI frames back into line with the picture around the head
     (lock = 1 there, easing to 0 further out), so the talking head placed
@@ -149,6 +278,19 @@ def head_lock(frames, still, lock):
     return out
 
 
+def _save_raw(path, v, w, h):
+    """Keep the frames before the head is pinned (lossless), to redo only that step later."""
+    from vidcomp import body
+    enc = body.Encoder(path, w, h, fps=24, lossless=True)
+    try:
+        for f in v:
+            enc.write(f)
+        enc.close()
+    except BaseException:
+        enc.abort()
+        raise
+
+
 def run(job):
     import cv2
     import numpy as np
@@ -156,13 +298,18 @@ def run(job):
     from vidcomp import body
     t0 = time.time()
     style = job["style"]
-    frames_n, _ = STYLES[style]
+    own = style == "own"
+    frames_n = 0 if own else STYLES[style][0]
     img = Image.open(job["image"]).convert("RGB")
     W, H = img.size
     changed = np.asarray(Image.open(job["changed"]).convert("L")) > 127
     tight = bool(job.get("tight"))
-    s = LONG_SIDE / max(W, H)
-    w, h = max(32, round(W * s / 32) * 32), max(32, round(H * s / 32) * 32)
+    if own:     # any size: no model to fit
+        s = min(1.0, OWN_LONG_SIDE / max(W, H))
+        w, h = max(32, round(W * s / 2) * 2), max(32, round(H * s / 2) * 2)
+    else:
+        s = LONG_SIDE / max(W, H)
+        w, h = max(32, round(W * s / 32) * 32), max(32, round(H * s / 32) * 32)
     im = img.resize((w, h), Image.LANCZOS)
     face = job.get("face")
     face_g = [face[0] * w / W, face[1] * h / H, face[2] * w / W, face[3] * h / H] if face else None
@@ -170,6 +317,13 @@ def run(job):
     if job.get("reuse") and raw and os.path.isfile(raw):
         v = body._frames(raw, w, h, as_float=False)
         log(f"reusing the AI frames of {os.path.basename(raw)} ({len(v)} frames)")
+    elif own:
+        v, info = load_own(job["own_src"], im)
+        if job.get("report"):        # how it was fitted, for the avatar's card
+            with open(job["report"], "w", encoding="utf-8") as f:
+                json.dump(info, f)
+        if raw:
+            _save_raw(raw, v, w, h)
     else:
         warp = None
         if style == "ai_warp":
@@ -181,14 +335,7 @@ def run(job):
         v = generate(pipe, im, style, warp, job.get("seed", 0), job.get("prompt"), cfg)
         del pipe
         if raw:
-            enc = body.Encoder(raw, w, h, fps=24, lossless=True)
-            try:
-                for f in v:
-                    enc.write(f)
-                enc.close()
-            except BaseException:
-                enc.abort()
-                raise
+            _save_raw(raw, v, w, h)
     _, weight_g = body._masks(changed, (w, h), tight)
     lock = np.sqrt(np.clip(1 - weight_g, 0, 1)).astype(np.float32)
     v = head_lock(list(v), np.asarray(im), lock)
