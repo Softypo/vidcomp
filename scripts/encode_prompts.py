@@ -29,7 +29,7 @@ PROMPTS = {
     "sway": ("The person is alive and relaxed: breathing visibly, the body sways gently, the shoulders move, the "
              "arms and hands make small natural movements, the clothes and hair move slightly. The head stays in "
              "place facing the camera. Static camera on a tripod, the background is still, no zoom, no cuts."),
-    "gesture": ("A small relaxed hand gesture: one hand lifts a few centimetres, opens and turns slightly, then "
+    "gesture": ("A small relaxed hand gesture: one hand lifts a few centimeters, opens and turns slightly, then "
                 "lowers back to where it was. The other hand stays where it is. The chest breathes calmly. "
                 "Static camera on a tripod, the background is still."),
     # what the model is steered away from when the prompt strength (CFG) is above 1
