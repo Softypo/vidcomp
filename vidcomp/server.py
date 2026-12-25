@@ -308,7 +308,8 @@ def list_avatars():
 async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_motion: float = Form(1.0),
                      body_style: str = Form("simple"), body_level: int | None = Form(None),
                      body_motion: float | None = Form(None), face_area: str = Form(""),
-                     body_prompt: str | None = Form(None), body_cfg: int | None = Form(None)):
+                     body_prompt: str | None = Form(None), body_cfg: int | None = Form(None),
+                     body_speed: float | None = Form(None)):
     tmp = os.path.join(paths.TMP, f"up_{uuid.uuid4().hex[:8]}{os.path.splitext(image.filename or '')[1]}")
     with open(tmp, "wb") as f:
         f.write(await image.read())
@@ -318,7 +319,7 @@ async def add_avatar(image: UploadFile = File(...), name: str = Form(""), head_m
             raise ValueError("face_area must be [x, y, w, h]")
         return await run_in_threadpool(avatars.add, tmp, name or os.path.splitext(image.filename or "Avatar")[0],
                                        head_motion, None, body_style, body_level, body_motion, area,
-                                       body_prompt, body_cfg)
+                                       body_prompt, body_cfg, body_speed)
     except json.JSONDecodeError:
         raise HTTPException(400, "face_area must be [x, y, w, h]")
     except ValueError as e:
@@ -362,7 +363,7 @@ async def edit_avatar(aid: str, request: Request):
         return await run_in_threadpool(avatars.update, aid, d.get("name"), d.get("head_motion"), d.get("body_motion"),
                                        d.get("body_style"), bool(d.get("new_take")),
                                        d["face_area"] if "face_area" in d else avatars._UNSET, d.get("body_level"),
-                                       d.get("body_prompt"), d.get("body_cfg"))
+                                       d.get("body_prompt"), d.get("body_cfg"), d.get("body_speed"))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -217,6 +217,9 @@ const OWN_HELP = "A video of this avatar made with another AI video generator, f
   "(MP4, MOV, WEBM, GIF...): it is fitted onto the picture (lined up by matching details, so a reframed or bordered video " +
   "still fits), its colours are matched, it plays at 24 frames/s, the first 12 seconds are used, and if it does not end " +
   "where it starts, the ends are crossfaded so it loops. The talking face then covers the head, as with the AI styles.";
+const OWN_SPEED_HELP = "How fast the video plays: below 1 slower (0.5 = half as fast, so the loop is twice as long), above 1 " +
+  "faster. When slowed down, the frames in between are made by following the movement, so it stays smooth. Changing it " +
+  "converts the video again (seconds).";
 // obj._ownFile: the video chosen in the file picker (uploaded on Save / Upload); own: the one already uploaded
 function bodyFields(obj, styles, wrap, styleHelp, note, own) {
   const extra = h("div");
@@ -240,7 +243,7 @@ function bodyFields(obj, styles, wrap, styleHelp, note, own) {
     return wrap("Video", inp, OWN_HELP, info);
   };
   const drawExtra = () => extra.replaceChildren(...(
-    obj.body_style === "own" ? [ownPick()]
+    obj.body_style === "own" ? [ownPick(), wrap("Speed", range(obj, "body_speed", 0.5, 2, 0.05, (v) => v.toFixed(2) + "x", 1), OWN_SPEED_HELP)]
       : obj.body_style === "ai" ? [wrap("Motion", select(obj, "body_prompt", AI_PROMPTS), AI_PROMPT_HELP),
                                wrap("Movement", range(obj, "body_level", 1, 2, 1, (v) => AI_LEVELS[v], 1), AI_LEVEL_HELP), cfg()]
       : obj.body_style === "ai_warp" ? [wrap("Movement strength", range(obj, "body_motion", 0.2, 2, 0.1, (v) => v.toFixed(1), 1), STRENGTH_HELP), cfg()]
@@ -547,7 +550,7 @@ const TABS = {
       "AI: natural movement made by AI from the picture, best for photos; choose how much with Movement. " +
       "Your own video: upload a video made with another AI video generator. " +
       (motionOk ? "AI styles take one to a few minutes per avatar." : "AI styles need the optional install on the Status page; until then they use Simple.");
-    const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, body_prompt: "breathe", body_cfg: 1, face_area: null };
+    const up = { name: "", head_motion: 1.0, body_style: "simple", body_level: 1, body_motion: 1.0, body_prompt: "breathe", body_cfg: 1, body_speed: 1, face_area: null };
     let preview = null;      // the chosen picture's face and automatic area, for the face area editor
     const areaBtn = h("button", { type: "button", title: "Optional: choose the part of the picture the talking face covers, before uploading" });
     const areaLabel = () => { areaBtn.textContent = up.face_area ? "Face area *" : "Face area (optional)"; };
@@ -579,7 +582,7 @@ const TABS = {
           if (!file.files[0]) throw new Error("choose an image");
           const fd = new FormData(); fd.append("image", file.files[0]); fd.append("name", up.name); fd.append("head_motion", up.head_motion); fd.append("body_style", up.body_style);
           fd.append("body_level", up.body_level); fd.append("body_motion", up.body_motion);
-          fd.append("body_prompt", up.body_prompt); fd.append("body_cfg", up.body_cfg);
+          fd.append("body_prompt", up.body_prompt); fd.append("body_cfg", up.body_cfg); fd.append("body_speed", up.body_speed);
           if (up.face_area) fd.append("face_area", JSON.stringify(up.face_area));
           const own = up.body_style === "own" ? up._ownFile : null;
           const a = await api("/api/avatars", { method: "POST", body: fd });
@@ -686,7 +689,7 @@ const TABS = {
       };
       list.replaceChildren(...items.map((a, i) => {
         const m = { name: a.name, head_motion: a.head_motion, body_motion: a.body_motion || 1, body_style: a.body_style || "simple", body_level: a.body_level || 1,
-          body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1,
+          body_prompt: a.body_prompt || "breathe", body_cfg: a.body_cfg || 1, body_speed: a.body_speed || 1,
           _ownFile: ownFiles.get(a.id) || null, _ownChosen: (f) => (f ? ownFiles.set(a.id, f) : ownFiles.delete(a.id)) };
         if (ownFiles.has(a.id)) m.body_style = "own";     // a video chosen but not saved yet (the card was redrawn)
         const isAi = m.body_style.startsWith("ai");

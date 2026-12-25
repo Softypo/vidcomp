@@ -35,6 +35,7 @@ JOB.json:
   reuse     true: take the frames from raw instead of making them again
             (switching renderers or moving the face area costs seconds)
   own_src   for own: the uploaded video (any format ffmpeg reads)
+  speed     for own, optional: how fast it plays, 0.5 (half as fast, twice as long) to 2
   report    for own, optional: a JSON file to write how the video was fitted to the picture
 
 The motion descriptions are encoded once with the model's T5 text encoder and
@@ -64,7 +65,8 @@ STYLES = {   # frames (24 fps, 8k+1), prompt
     "ai_lively": (241, "breathe"),
 }
 OWN_LONG_SIDE = 1024     # an uploaded video is kept sharper than the model's 768
-OWN_SECONDS = 12         # and at most this long (all its frames are held in memory)
+OWN_SECONDS = 12         # and at most this much of it is used (all its frames are held in memory;
+                         # slowed down to 0.5x, the loop is twice as long)
 
 
 def log(msg):
@@ -164,11 +166,63 @@ def _align(first, still):
     return M, f"lined up with the picture ({n} points, scale {scale:.3f}, shift {M[0, 2]:.0f},{M[1, 2]:.0f} px)"
 
 
-def load_own(src, im, max_seconds=OWN_SECONDS):
-    """A video made elsewhere as this avatar's AI frames: 24 frames/s, at most max_seconds, placed on
-    the picture (cropped to its shape, or lined up with it by matching features, so a generator that
-    reframed or added borders still fits), its colours matched to the picture, and its ends
-    crossfaded when it does not end where it starts, so it loops."""
+def _src_fps(src):
+    """The rate to decode a video at: its own frame rate (so no frame is dropped or repeated
+    unevenly), halved, thirded... above 30 frames/s (an even pick, and fewer frames to hold)."""
+    import math
+    import re
+    import subprocess
+    from vidcomp import body
+    r = subprocess.run([body._ffmpeg(), "-hide_banner", "-i", src], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    err = r.stderr.decode(errors="replace")
+    m = re.search(r"Video:.*?, ([\d.]+)(k?) fps", err) or re.search(r"Video:.*?, ([\d.]+)(k?) tbr", err)
+    fps = float(m[1]) * (1000 if m[2] else 1) if m else 24.0
+    if not 5 <= fps <= 240:
+        return 24.0
+    return fps / math.ceil(fps / 30) if fps > 30 else fps
+
+
+def _retime(v, step):
+    """Frames taken every `step` source frames (step 0.5: twice as many, a slower video; 2: every
+    other one, a faster one). The frames in between are made by following the motion (optical
+    flow), so a slowed-down video stays smooth instead of repeating or double-exposing frames."""
+    import cv2
+    import numpy as np
+    n, h, w = v.shape[:3]
+    count = int((n - 1) / step + 1e-6) + 1
+    sw, sh = max(16, w // 2), max(16, h // 2)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    gray = lambda f: cv2.cvtColor(cv2.resize(f, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    gy, gx = np.mgrid[0:h, 0:w].astype(np.float32)
+    out = np.empty((count, h, w, 3), np.uint8)
+    have, fx, fy = -1, None, None
+    for k in range(count):
+        x = k * step
+        i = min(int(x + 1e-6), n - 1)
+        t = x - i
+        if t < 0.02 or i >= n - 1:
+            out[k] = v[i]
+            continue
+        if t > 0.98:
+            out[k] = v[i + 1]
+            continue
+        if have != i:                                   # frame i -> i + 1: v[i](p) ~ v[i+1](p + flow(p))
+            fl = cv2.GaussianBlur(dis.calc(gray(v[i]), gray(v[i + 1]), None), (0, 0), 1.5)
+            fx, fy = cv2.resize(fl[..., 0], (w, h)) * (w / sw), cv2.resize(fl[..., 1], (w, h)) * (h / sh)
+            have = i
+        a = cv2.remap(v[i], gx - t * fx, gy - t * fy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        b = cv2.remap(v[i + 1], gx + (1 - t) * fx, gy + (1 - t) * fy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        out[k] = cv2.addWeighted(a, 1 - t, b, t, 0)
+    return out
+
+
+def load_own(src, im, max_seconds=OWN_SECONDS, speed=1.0):
+    """A video made elsewhere as this avatar's AI frames: 24 frames/s, its first max_seconds, played
+    at `speed` (0.5 = half as fast, so twice as long), placed on the picture (cropped to its shape,
+    or lined up with it by matching features, so a generator that reframed or added borders still
+    fits), its colours matched to the picture, and its ends crossfaded when it does not end where
+    it starts, so it loops."""
     import subprocess
     import cv2
     import numpy as np
@@ -177,8 +231,9 @@ def load_own(src, im, max_seconds=OWN_SECONDS):
     w, h = im.size
     still = np.asarray(im)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    rate = _src_fps(src)
     # decoded large enough to cover the picture, keeping the video's own shape (ffmpeg applies its rotation)
-    vf = f"fps=24,scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,setsar=1"
+    vf = f"fps={rate:.4f},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,setsar=1"
     probe = os.path.join(os.path.dirname(os.path.abspath(src)), "own_first.png")
     r = subprocess.run([body._ffmpeg(), "-loglevel", "error", "-y", "-i", src, "-an", "-vf", vf, "-frames:v", "1", probe],
                        capture_output=True, creationflags=flags)
@@ -229,10 +284,19 @@ def load_own(src, im, max_seconds=OWN_SECONDS):
             f = (f * cov + still * (1 - cov)).round().astype(np.uint8)
         frames.append(f)
     p.wait()
-    if len(frames) < 12:
+    if len(frames) < max(3, rate / 2):
         raise SystemExit("the video is too short (it needs at least half a second)")
     v = np.stack(frames)
     del frames
+    # to 24 frames/s at the speed asked for: a source frame every rate * speed / 24 frames
+    speed = max(0.25, min(4.0, float(speed or 1.0)))
+    step = rate * speed / 24
+    if abs(step - 1) > 1e-3:
+        log(f"own video: {len(v)} frames at {rate:g} frames/s, played at {speed:g}x: "
+            f"{(len(v) - 1) / step / 24:.1f} s at 24 frames/s" + (", the frames in between follow the motion" if step < 1 else ""))
+        v = _retime(v, step)
+    elif speed != 1:
+        log(f"own video: played at {speed:g}x")
     # the loop's seam: how far the last frame is from the first, against an ordinary step between frames
     small = v[:, ::8, ::8].astype(np.float32).mean(-1)
     step = float(np.median(np.abs(np.diff(small, axis=0)).mean((1, 2)))) + 0.05
@@ -318,7 +382,7 @@ def run(job):
         v = body._frames(raw, w, h, as_float=False)
         log(f"reusing the AI frames of {os.path.basename(raw)} ({len(v)} frames)")
     elif own:
-        v, info = load_own(job["own_src"], im)
+        v, info = load_own(job["own_src"], im, speed=float(job.get("speed") or 1.0))
         if job.get("report"):        # how it was fitted, for the avatar's card
             with open(job["report"], "w", encoding="utf-8") as f:
                 json.dump(info, f)

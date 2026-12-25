@@ -298,7 +298,10 @@ WEBM, MKV, GIF; up to 500 MB) and any size or shape: vidcomp lines it up with th
 so a generator that reframed it, zoomed in a little or added borders still fits; where it does not reach, the
 picture fills in. If it cannot be matched (another picture, or heavily changed), it is placed centred and the
 card says so. It is then turned into 24 frames/s with the picture's colour levels, and only its first 12 seconds
-are used. If it does not end where it started, its last half second is crossfaded into the start so it loops.
+are used. *Speed* plays it slower or faster, from 0.5× (half as fast, so a 10-second video gives a 20-second
+loop) to 2×; when it is slowed down, the frames in between are made by following the movement (optical flow),
+so it stays smooth instead of repeating frames. Changing the speed converts it again (seconds). If it does not end
+where it started, its last half second is crossfaded into the start so it loops.
 The head area is then pinned to the picture, as with the AI styles. No model runs, so it needs neither the AI
 install nor the GPU. The upload is kept (`body_own.<ext>`, and the converted frames in `body_own_raw.mkv`), so
 switching renderers or moving the face area only redoes the last step; choosing another file replaces it, and

@@ -393,6 +393,26 @@ def _set_ai(m: dict, prompt: str | None, cfg) -> bool:
     return (ai_prompt(m), ai_cfg(m)) != before
 
 
+OWN_SPEEDS = (0.5, 2.0)     # an uploaded video's playback speed: half as fast to twice as fast
+
+
+def own_speed(m: dict) -> float:
+    try:
+        return round(max(OWN_SPEEDS[0], min(OWN_SPEEDS[1], float(m.get("body_speed", 1.0)))), 2)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _set_speed(m: dict, speed) -> bool:
+    """Store an uploaded video's playback speed from the page; True if it changed."""
+    if speed is None:
+        return False
+    before = own_speed(m)
+    m["body_speed"] = float(speed)
+    m["body_speed"] = own_speed(m)
+    return own_speed(m) != before
+
+
 def _style_used(m: dict) -> str:
     """The style actually made, as the motion engine names it: the AI styles need
     their install, else the simple warp."""
@@ -441,8 +461,8 @@ def _body_sig(aid: str, eng: str, m: dict) -> str:
         t = 0
     st = _style_used(m)
     extra = f"|seed{int(m.get('body_seed', 1))}{_ai_extra(m, st)}" if st.startswith("ai_") else ""
-    if st == "own":      # another upload: another loop
-        extra = f"|{m['body_own'].get('t', 0)}"
+    if st == "own":      # another upload or speed: another loop
+        extra = f"|{m['body_own'].get('t', 0)}" + (f"|x{own_speed(m)}" if own_speed(m) != 1 else "")
     if face_area(m):    # "t": the body moves right outside a drawn area (it used to keep a wide still band)
         extra += "|areat" + ",".join(map(str, face_area(m)))
     return f"v{body.VERSION}|{st}{extra}|{float(m.get('body_motion', 1.0))}|{m.get('idle_sig', '')}|{t}"
@@ -773,7 +793,7 @@ def get(aid: str) -> dict | None:
             log.warning(f"avatar {aid}: no face area mask ({e})")
     return {"id": aid, "name": m.get("name", aid), "head_motion": m.get("head_motion", 1.0),
             "body_motion": m.get("body_motion", 1.0), "body_style": body_style(m), "body_level": ai_level(m),
-            "body_prompt": ai_prompt(m), "body_cfg": ai_cfg(m),
+            "body_prompt": ai_prompt(m), "body_cfg": ai_cfg(m), "body_speed": own_speed(m),
             "body_style_used": _style_used(m),
             "body_own": ({k: m["body_own"].get(k) for k in ("name", "seconds", "fit")} if m.get("body_own") else None),
             "face_area": face_area(m),
@@ -841,7 +861,7 @@ def _prepare_image(src: str, dst: str):
 
 def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None = None,
         style: str = "simple", level: int | None = None, body_motion: float | None = None, area=None,
-        prompt: str | None = None, cfg: int | None = None) -> dict:
+        prompt: str | None = None, cfg: int | None = None, speed: float | None = None) -> dict:
     """area: a face area drawn before uploading ([x, y, w, h] in the stored picture), or None."""
     aid = aid or ("a_" + uuid.uuid4().hex[:8])
     os.makedirs(_dir(aid), exist_ok=True)
@@ -851,6 +871,7 @@ def add(src_path: str, name: str = "", head_motion: float = 1.0, aid: str | None
              "body_style": "simple", "body_seed": 1, "idle_status": "pending", "loops_v": 1}
         _set_style(m, style, level)
         _set_ai(m, prompt, cfg)
+        _set_speed(m, speed)
         if body_motion is not None:
             m["body_motion"] = max(0.0, min(2.0, float(body_motion)))
         _save_meta(aid, m)
@@ -871,7 +892,8 @@ _UNSET = object()
 
 def update(aid: str, name: str | None = None, head_motion: float | None = None,
            body_motion: float | None = None, style: str | None = None, new_take: bool = False,
-           area=_UNSET, level: int | None = None, prompt: str | None = None, cfg: int | None = None) -> dict | None:
+           area=_UNSET, level: int | None = None, prompt: str | None = None, cfg: int | None = None,
+           speed: float | None = None) -> dict | None:
     m = _meta(aid)
     regen = False
     rearea = False
@@ -894,6 +916,8 @@ def update(aid: str, name: str | None = None, head_motion: float | None = None,
     if _set_style(m, style, level):
         rebody = True
     if _set_ai(m, prompt, cfg) and body_style(m).startswith("ai"):
+        rebody = True
+    if _set_speed(m, speed) and body_style(m) == "own":
         rebody = True
     if new_take:   # the AI styles: another random seed, another take
         m["body_seed"] = int(m.get("body_seed", 1)) + 1
@@ -1111,7 +1135,7 @@ def _make_ai_body(aid: str, eng: str, m: dict, style: str, face_box, region, exa
     shutil.rmtree(work, ignore_errors=True)
 
 
-OWN_VERSION = 1      # bump when the conversion of uploaded videos changes
+OWN_VERSION = 2      # bump when the conversion of uploaded videos changes (2: decoded at its own frame rate)
 
 
 def _helper_python() -> str:
@@ -1131,7 +1155,9 @@ def _make_own_body(aid: str, eng: str, m: dict, face_box, region, exact: bool = 
     src = own_src_path(aid, m)
     if not src:
         raise RuntimeError("the uploaded video is missing; upload it again")
-    sig = f"v{OWN_VERSION}|{m['body_own'].get('t', 0)}|img{int(os.path.getmtime(image_path(aid)))}"
+    speed = own_speed(m)
+    sig = (f"v{OWN_VERSION}|{m['body_own'].get('t', 0)}|img{int(os.path.getmtime(image_path(aid)))}"
+           + (f"|x{speed}" if speed != 1 else ""))
     reuse = os.path.isfile(own_raw_path(aid)) and m.get("body_own_sig") == sig
     img = Image.open(image_path(aid)).convert("RGB")
     changed = body.analyse(img, idle_path(aid, eng), face_box, region, exact)
@@ -1140,10 +1166,11 @@ def _make_own_body(aid: str, eng: str, m: dict, face_box, region, exact: bool = 
     Image.fromarray(changed.astype("uint8") * 255).save(os.path.join(work, "changed.png"))
     job = {"image": image_path(aid), "changed": os.path.join(work, "changed.png"), "face": face_box,
            "style": "own", "own_src": src, "out": body_path(aid, eng), "raw": own_raw_path(aid),
-           "reuse": reuse, "tight": bool(exact), "report": os.path.join(work, "report.json")}
+           "reuse": reuse, "tight": bool(exact), "report": os.path.join(work, "report.json"), "speed": speed}
     with open(os.path.join(work, "job.json"), "w", encoding="utf-8") as f:
         json.dump(job, f)
-    log.info(f"avatar {aid}: own body video: " + ("reusing its converted frames" if reuse else "converting it"))
+    log.info(f"avatar {aid}: own body video: " + ("reusing its converted frames" if reuse else "converting it")
+             + (f" (speed {speed:g}x)" if speed != 1 else ""))
     with open(os.path.join(paths.LOGS, "motion.log"), "a", encoding="utf-8", errors="replace") as lf:
         r = subprocess.run([_helper_python(), os.path.join(paths.ENGINES, "motion", "motion_engine.py"),
                             os.path.join(work, "job.json")], stdout=lf, stderr=subprocess.STDOUT, timeout=1800,
