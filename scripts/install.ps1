@@ -226,13 +226,14 @@ if ($skipDitto) {
 } else {
     Write-Note 'Building a TensorRT engine for your GPU and rendering a test clip (2-6 minutes).'
     New-Item -ItemType Directory -Force (Join-Path $DittoDir 'trt_cache') | Out-Null
-    $ditto = Join-Path $DittoDir 'ditto_server.py'
-    if (Test-Renderer @($ditto, '--selftest')) {
+    # (not $ditto: PowerShell names ignore case, so that is the -Ditto switch, which cannot hold a path)
+    $dittoServer = Join-Path $DittoDir 'ditto_server.py'
+    if (Test-Renderer @($dittoServer, '--selftest')) {
         Set-Content -Path $marker -Value $sig
         Invoke-Tool 'Saving settings' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'set', 'avatar.decoder', 'auto')
     } else {
         Write-Warn 'the optimized (TensorRT) renderer failed; testing the standard one.'
-        if (Test-Renderer @($ditto, '--selftest', '--decoder', 'pytorch')) {
+        if (Test-Renderer @($dittoServer, '--selftest', '--decoder', 'pytorch')) {
             Set-Content -Path $marker -Value $sig
             Invoke-Tool 'Saving settings' $Py @((Join-Path $Root 'scripts\setup_tasks.py'), 'set', 'avatar.decoder', 'pytorch')
             Write-Warn 'using the standard renderer: it works, but is slower.'
