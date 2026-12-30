@@ -22,6 +22,15 @@ loud, and a photo-realistic avatar made from any portrait lip-syncs the reply.
 Inspired by [Yvette](https://github.com/MartinForsterNL/Yvette), with the remote TTS engines of
 [Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber).
 
+<p align="center">
+  <img src="screencaps/companion%20menu.png" alt="The character menu: choose who to talk to" width="32%">
+  <img src="screencaps/marilyn.png" alt="Talking with a character" width="32%">
+  <img src="screencaps/detached%20mode.png" alt="The avatar in its floating window, on top of other windows" width="32%">
+</p>
+<p align="center"><sub>Choose a character · talk with it · or keep it in a small window on top of your work</sub></p>
+
+**New to vidcomp?** The [user manual](user_manual.html) walks through every screen with pictures.
+
 ## Requirements
 
 | | |
@@ -138,6 +147,8 @@ browser at `http://localhost:8900`.
 
 The first start after installing takes about a minute while the avatar renderer loads. The page shows its
 progress.
+
+For a tour of the talk page and every settings page, with screenshots, see the [user manual](user_manual.html).
 
 ### Voices
 
@@ -425,8 +436,8 @@ folder and the two shortcuts. To keep your characters and settings, copy `data\`
 
 ## Publishing and updating
 
-The repository contains only source code (about 50 files, under 1 MB). `.gitignore` keeps the following out of
-Git:
+The repository contains the source code (about 50 files, under 1 MB), plus the user manual and its screenshots
+(`user_manual.html` and `screencaps\`, about 3.5 MB). `.gitignore` keeps the following out of Git:
 - Python environments and models, which `install.bat` downloads on each computer.
 - The `data\` folder. It holds your API keys, password, avatars, voices and conversations, and must never be
   committed.
@@ -443,7 +454,8 @@ To share vidcomp without GitHub, build a zip on a computer with the source:
 powershell -ExecutionPolicy Bypass -File scripts\make_release.ps1
 ```
 
-This creates `dist\vidcomp-<version>.zip` (about 300 KB, no environments, models or personal data). Copy the
+This creates `dist\vidcomp-<version>.zip` (about 3.5 MB with the user manual's screenshots; no environments,
+models or personal data). Copy the
 zip to the other computer, extract it, and double-click `install.bat`.
 
 ## Licenses

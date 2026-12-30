@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vidcomp user manual</title>
+<style>
+  :root {
+    --bg: #0d1110; --panel: #141a18; --panel2: #1a2220; --line: #26302d;
+    --text: #e4ebe8; --muted: #93a19c; --accent: #2e9e6a; --accent-text: #57d197;
+    --warn: #d6a740; --code: #1d2624; --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f6; --panel: #ffffff; --panel2: #f0f3f1; --line: #dde3e0;
+      --text: #18201d; --muted: #5d6a65; --accent: #23885a; --accent-text: #1c7a4e;
+      --warn: #9a6b00; --code: #eef2f0; --shadow: 0 10px 30px rgba(20, 40, 30, .12);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  }
+  a { color: var(--accent-text); }
+  code, kbd {
+    font: .88em Consolas, "Cascadia Mono", monospace; background: var(--code);
+    border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+  }
+  kbd { border-bottom-width: 2px; }
+
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 100vh; }
+  nav {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 28px 18px;
+    border-right: 1px solid var(--line); background: var(--panel);
+  }
+  nav .brand { font-weight: 700; font-size: 18px; margin: 0 8px 2px; }
+  nav .sub { color: var(--muted); font-size: 13px; margin: 0 8px 22px; }
+  nav h4 { margin: 18px 8px 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  nav a {
+    display: block; padding: 5px 10px; border-radius: 7px; color: var(--text);
+    text-decoration: none; font-size: 14.5px;
+  }
+  nav a:hover { background: var(--panel2); }
+  nav a.on { background: var(--panel2); color: var(--accent-text); }
+
+  main { max-width: 980px; padding: 48px 56px 120px; }
+  header.hero h1 { font-size: 38px; line-height: 1.15; margin: 0 0 10px; }
+  header.hero p { color: var(--muted); font-size: 18px; margin: 0 0 26px; max-width: 720px; }
+  .strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 8px 0 14px; }
+  .strip figure { margin: 0; }
+  .strip figcaption { text-align: center; }
+
+  section { padding-top: 34px; margin-top: 34px; border-top: 1px solid var(--line); }
+  section:first-of-type { border-top: 0; }
+  h2 { font-size: 27px; margin: 0 0 6px; }
+  h2 .where { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 10px; }
+  h3 { font-size: 18px; margin: 28px 0 8px; }
+  p.lead { color: var(--muted); margin-top: 0; font-size: 17px; }
+
+  figure { margin: 18px 0 22px; }
+  figure a.zoom { display: block; cursor: zoom-in; }
+  figure img {
+    display: block; width: 100%; height: auto; border-radius: 10px;
+    border: 1px solid var(--line); box-shadow: var(--shadow); background: var(--panel);
+  }
+  figure.narrow img { max-width: 620px; margin: 0 auto; }
+  figcaption { color: var(--muted); font-size: 13.5px; margin-top: 8px; }
+
+  .legend { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 8px; }
+  .legend li { display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start; }
+  .legend .n {
+    width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff;
+    font-size: 13px; font-weight: 700; display: grid; place-items: center; margin-top: 1px;
+  }
+  dl.fields { display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: 8px 18px; margin: 12px 0; }
+  dl.fields dt { font-weight: 600; }
+  dl.fields dd { margin: 0; color: var(--text); }
+  dl.fields dd .muted, .muted { color: var(--muted); }
+  @media (max-width: 640px) { dl.fields { grid-template-columns: 1fr; } dl.fields dd { margin-bottom: 8px; } }
+
+  .tip, .note {
+    border: 1px solid var(--line); border-left: 4px solid var(--accent); background: var(--panel);
+    border-radius: 8px; padding: 12px 16px; margin: 16px 0;
+  }
+  .note { border-left-color: var(--warn); }
+  .tip b:first-child, .note b:first-child { margin-right: 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  .steps { counter-reset: s; list-style: none; padding: 0; }
+  .steps li { counter-increment: s; position: relative; padding-left: 40px; margin: 10px 0; }
+  .steps li::before {
+    content: counter(s); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%;
+    border: 2px solid var(--accent); color: var(--accent-text); font-weight: 700; font-size: 13px;
+    display: grid; place-items: center;
+  }
+
+  #lightbox {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .85); display: none; z-index: 10;
+    align-items: center; justify-content: center; padding: 24px; cursor: zoom-out;
+  }
+  #lightbox.open { display: flex; }
+  #lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: var(--shadow); }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    nav .links { display: flex; flex-wrap: wrap; gap: 2px; }
+    nav h4 { width: 100%; }
+    main { padding: 30px 20px 80px; }
+    .strip { grid-template-columns: 1fr; }
+  }
+  @media print {
+    nav, #lightbox { display: none !important; }
+    .layout { display: block; }
+    main { max-width: none; padding: 0; }
+    section { break-inside: avoid-page; }
+    figure img { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav>
+    <div class="brand">vidcomp</div>
+    <div class="sub">User manual</div>
+    <div class="links">
+      <h4>Using vidcomp</h4>
+      <a href="#start">Starting vidcomp</a>
+      <a href="#choose">Choosing a character</a>
+      <a href="#talk">Talking</a>
+      <a href="#float">The floating window</a>
+      <a href="#devices">Phones and other devices</a>
+      <h4>Settings</h4>
+      <a href="#status">Status</a>
+      <a href="#characters">Characters</a>
+      <a href="#avatars">Avatars</a>
+      <a href="#voices">Voice engines</a>
+      <a href="#voicelab">Voice lab</a>
+      <a href="#llm">Language model</a>
+      <a href="#stt">Speech recognition</a>
+      <a href="#memory">Memory</a>
+      <a href="#appearance">Appearance</a>
+      <a href="#security">Security</a>
+      <h4>Help</h4>
+      <a href="#trouble">When something goes wrong</a>
+      <a href="README.md">README (installation, details)</a>
+    </div>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>vidcomp user manual</h1>
+      <p>vidcomp is a voice assistant with a talking face that runs on your own Windows PC. You talk or type, it
+        answers out loud, and an avatar made from any portrait lip-syncs the reply. This manual walks through the
+        talk page and every settings page.</p>
+      <div class="strip">
+        <figure><a class="zoom" href="screencaps/companion%20menu.png"><img src="screencaps/companion%20menu.png" alt="The character menu"></a><figcaption>Choose a character</figcaption></figure>
+        <figure><a class="zoom" href="screencaps/marilyn.png"><img src="screencaps/marilyn.png" alt="The talk page"></a><figcaption>Talk with it</figcaption></figure>
+        <figure><a class="zoom" href="screencaps/detached%20mode.png"><img src="screencaps/detached%20mode.png" alt="The floating window"></a><figcaption>Keep it on top of your work</figcaption></figure>
+      </div>
+      <p class="muted" style="font-size:15px">Installation, requirements and the technical details are in the
+        <a href="README.md">README</a>. Click any picture to see it full size.</p>
+    </header>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="start">
+      <h2>Starting vidcomp</h2>
+      <ol class="steps">
+        <li>Double-click the <b>vidcomp</b> shortcut on the desktop or in the Start menu. A console window opens:
+          that is vidcomp running. <b>Closing it stops vidcomp.</b></li>
+        <li>Your browser opens the talk page at <code>http://localhost:8900</code>. The very first start after
+          installing takes about a minute while the avatar renderer loads; the page shows its progress.</li>
+        <li>Make sure a language model is running (LM Studio's server, Ollama, or a cloud service set up under
+          <a href="#llm">Language model</a>). Without one, the character cannot answer.</li>
+      </ol>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="choose">
+      <h2>Choosing a character</h2>
+      <p class="lead">A character is a face, a voice, a personality and a language model together.</p>
+      <figure>
+        <a class="zoom" href="screencaps/companion%20menu.png"><img src="screencaps/companion%20menu.png" alt="Who do you want to talk to? A menu of four characters"></a>
+        <figcaption>The character menu. The one you are talking to is outlined and marked <i>talking now</i>.</figcaption>
+      </figure>
+      <p>The talk page opens with this menu (with only one character, it opens that one straight away). Click a
+        character to talk to it. To switch later, click the button with the character's name at the top left of
+        the talk page. Each character keeps its own conversation and its own memories.</p>
+      <p>The order of the menu is the order under <a href="#characters">Settings › Characters</a>, where the arrows
+        move a character up or down.</p>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="talk">
+      <h2>Talking</h2>
+      <figure>
+        <a class="zoom" href="screencaps/marilyn.png"><img src="screencaps/marilyn.png" alt="The talk page with an avatar"></a>
+        <figcaption>The talk page. The avatar idles quietly and lip-syncs each reply.</figcaption>
+      </figure>
+
+      <h3>The top bar, from left to right</h3>
+      <ul class="legend">
+        <li><span class="n">1</span><span><b>Character</b> (picture and name): opens the character menu.</span></li>
+        <li><span class="n">2</span><span><b>Pop out</b>: moves the avatar into a small window that stays on top of
+          your other windows. See <a href="#float">The floating window</a>.</span></li>
+        <li><span class="n">3</span><span><b>Video on/off</b>: voice only. Replies start sooner without video.</span></li>
+        <li><span class="n">4</span><span><b>Mute</b>: silences the character.</span></li>
+        <li><span class="n">5</span><span><b>Conversation</b>: the written conversation, with the links from web
+          searches. A dot on the button means there is something new.</span></li>
+        <li><span class="n">6</span><span><b>Settings</b> (the gear): everything in the second half of this manual.</span></li>
+      </ul>
+
+      <h3>The message bar, from left to right</h3>
+      <ul class="legend">
+        <li><span class="n">1</span><span><b>Microphone</b>: hold it (or hold <kbd>Space</kbd>) while you speak, and
+          let go to send. Or click it once to record hands-free, and click again to send.</span></li>
+        <li><span class="n">2</span><span><b>Text box</b>: type instead, and press <kbd>Enter</kbd> or <b>Send</b>.</span></li>
+        <li><span class="n">3</span><span><b>Paperclip</b>: share a picture or a text file. You can also drag files onto
+          the page, or paste a picture with <kbd>Ctrl</kbd>+<kbd>V</kbd>. It goes with your next message.</span></li>
+        <li><span class="n">4</span><span><b>Screen</b>: share your screen. While it is on, every message you send
+          includes a fresh picture of it.</span></li>
+        <li><span class="n">5</span><span><b>Webcam</b>: the same with your camera: the character sees you with each message.</span></li>
+      </ul>
+
+      <h3>Good to know</h3>
+      <ul>
+        <li><b>Interrupt</b> the character by pressing <kbd>Esc</kbd>, or simply start talking.</li>
+        <li>The face starts talking about 3 to 5 seconds after you finish, plus the language model's own time.</li>
+        <li>Pictures, the screen and the webcam need a <b>vision model</b> (for example Gemma 3 or 4, Qwen2.5-VL or
+          LLaVA). Sharing the screen or webcam works on the PC running vidcomp, or over https.</li>
+        <li><b>Web pages:</b> ask the character to search the web, then "open the second one" or "open it", and
+          the page opens in a new browser tab. Web search needs a model that supports tools.</li>
+        <li><b>Speaking up:</b> a character can be set to start talking by itself when you have been quiet for a
+          while (per character, under <a href="#characters">Characters</a>; off by default). Click the page once
+          first: browsers block sound until you do.</li>
+      </ul>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="float">
+      <h2>The floating window</h2>
+      <figure>
+        <a class="zoom" href="screencaps/detached%20mode.png"><img src="screencaps/detached%20mode.png" alt="The avatar in a small floating window over the page"></a>
+        <figcaption>Popped out: the avatar and the message bar in a small window that stays on top.</figcaption>
+      </figure>
+      <p>Click <b>Pop out</b> in the top bar to keep the character with you while you work in other programs. The
+        small window holds the avatar, the captions and the message bar, and stays above your other windows.</p>
+      <ul>
+        <li>Move and resize it as you like; vidcomp remembers the size.</li>
+        <li>Holding <kbd>Space</kbd> to talk, <kbd>Esc</kbd> and pasting a picture work in it too.</li>
+        <li>Close it, or click <b>Bring it back here</b> on the page, to return the avatar to the page.</li>
+        <li>Keep the vidcomp tab open in the background (it may be minimized).</li>
+      </ul>
+      <div class="note"><b>Note:</b> the floating window needs Edge or Chrome, on the PC running vidcomp.</div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="devices">
+      <h2>Phones and other devices</h2>
+      <p>Phones, tablets and other computers on the same network can open the address shown in the vidcomp
+        console, such as <code>http://192.168.1.20:8900</code>, and use the talk page without signing in. The
+        settings always ask for the username and password (set under <a href="#security">Security</a>; the first
+        password is shown at the end of the installation).</p>
+      <p>Browsers only allow the microphone and camera on the PC itself or over <b>https</b>. To talk from a phone,
+        start vidcomp in https mode: <code>start.bat</code> asks how to start. Each device shows a certificate
+        warning the first time; the README explains how to remove it for good.</p>
+    </section>
+
+    <!-- ================================================================== -->
+    <section id="status">
+      <h2>Status <span class="where">Settings › Status</span></h2>
+      <p class="lead">What is running, and its health. Look here first when something seems slow or stuck.</p>
+      <figure>
+        <a class="zoom" href="screencaps/status.png"><img src="screencaps/status.png" alt="The Status page"></a>
+      </figure>
+      <dl class="fields">
+        <dt>GPU memory saver</dt>
+        <dd>Leaves about 2 GB more of the graphics card for a language model running on this PC, at the cost of
+          the first words coming about a second later. <i>Automatic</i> turns it on when the language model runs
+          on this PC.</dd>
+        <dt>Language model</dt>
+        <dd>The model and server in use. With Ollama it also shows how much of the model fits on the graphics card
+          (less than 100% makes replies several times slower), with <b>Reload model</b> and <b>Unload model</b>.</dd>
+        <dt>Graphics card</dt>
+        <dd>Memory in use, load and driver version.</dd>
+        <dt>Avatar renderer</dt>
+        <dd>Its state, decoder and speed (real time is 25 frames/s). <b>Unload</b> frees its GPU memory at once:
+          the idle loop keeps playing and the renderer loads again with the next reply. <b>Restart</b> restarts it.</dd>
+        <dt>Speech recognition, OmniVoice</dt>
+        <dd>What turns your voice into text, and the voice-cloning engine (it starts when used; <b>Load now</b>
+          loads it ahead of time).</dd>
+        <dt>DITTO, FlashHead, AURA</dt>
+        <dd>The three avatar renderers: which one is in use, and <b>Install</b> / <b>Uninstall</b> for the others.
+          Switch renderers under <a href="#avatars">Avatars</a>.</dd>
+        <dt>AI body movement</dt>
+        <dd>The optional AI model that makes avatars breathe and move; install it here.</dd>
+      </dl>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="characters">
+      <h2>Characters <span class="where">Settings › Characters</span></h2>
+      <figure>
+        <a class="zoom" href="screencaps/characters.png"><img src="screencaps/characters.png" alt="The Characters page"></a>
+      </figure>
+      <p>Each line shows a character with its voice and model. The arrows set the order of the character menu.
+        <b>Edit</b> opens a character; <b>+ New character</b> makes one. A character has:</p>
+      <dl class="fields">
+        <dt>Name and avatar</dt><dd>What it is called and which face it uses (faces are added under <a href="#avatars">Avatars</a>).</dd>
+        <dt>Voice engine and voice</dt><dd>Any engine from <a href="#voices">Voice engines</a>, and one of its voices. <b>Test voice</b> plays a sample.</dd>
+        <dt>Speaking speed and pitch</dt><dd>Its own speed (leave it untouched to use the global one) and pitch, up to 6 semitones up or down.</dd>
+        <dt>Language model</dt><dd>The default model, or a specific one for this character.</dd>
+        <dt>Personality and instructions</dt><dd>Who the character is and how it should talk, in your own words.</dd>
+        <dt>Who can pick it</dt><dd><b>Private</b>: only listed on this computer and after signing in. Other devices using the talk page without signing in cannot see it or read its conversation.</dd>
+        <dt>Speak up when you are quiet</dt><dd>Lets it start talking by itself after a while, and how many times in a row.</dd>
+      </dl>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="avatars">
+      <h2>Avatars <span class="where">Settings › Avatars</span></h2>
+      <p class="lead">The faces. Any portrait works: a photo, painting, drawing or anime, with the face clearly
+        visible and looking roughly at the camera.</p>
+      <figure>
+        <a class="zoom" href="screencaps/avatars.png"><img src="screencaps/avatars.png" alt="The Avatars page"></a>
+      </figure>
+
+      <h3>Adding an avatar</h3>
+      <ol class="steps">
+        <li><b>Choose File</b> and give it a name.</li>
+        <li>Set <b>Head movement</b> (0 = still, 1 = natural, 2 = lively) and the <b>Body movement</b> style (below).</li>
+        <li>Optionally set the <b>Face area</b>: the part of the picture where the talking face goes. Skip it and vidcomp chooses.</li>
+        <li>Click <b>Upload</b>. vidcomp finds the face and makes a short idle loop once; the card shows <i>ready</i> when it is done.</li>
+      </ol>
+
+      <h3>Body movement</h3>
+      <p>Pictures that show more than the face can breathe and move:</p>
+      <table>
+        <tr><th>Style</th><th>What it does</th></tr>
+        <tr><td>Off</td><td>The picture stays still around the face.</td></tr>
+        <tr><td>Simple</td><td>Gentle breathing, made in seconds. Its strength slider sets how far the body moves.</td></tr>
+        <tr><td>AI over simple</td><td>The same breathing redrawn by AI, so cloth and skin move naturally. Good for drawings too.</td></tr>
+        <tr><td>AI</td><td>Natural movement made by AI from the picture; best for photos. Choose <i>Calm</i> or <i>Lively</i>, and <i>Breathing</i> or <i>Hand gesture</i>. Not happy with it? Click <b>New take</b>.</td></tr>
+        <tr><td>Your own video</td><td>Upload a video you made of this picture with another AI video generator. vidcomp lines it up with the picture, matches the colours and makes it loop; <b>Speed</b> plays it slower or faster.</td></tr>
+      </table>
+      <p class="muted">The AI styles are an optional install (Status page) and take one to a few minutes per avatar.</p>
+
+      <h3>The avatar cards</h3>
+      <p>Each card shows the avatar and its state. The arrows next to the name change the order. <b>Settings</b>
+        unfolds its options: name, head and body movement, and the buttons <b>Save</b>, <b>Redo idle</b> (make the
+        idle loop again, for example with another renderer), <b>Face area</b> and <b>Delete</b>.</p>
+
+      <h3>Renderer</h3>
+      <dl class="fields">
+        <dt>Animate the face with</dt>
+        <dd><b>DITTO</b> (sharp, keeps the whole picture, least GPU memory), <b>FlashHead</b> (livelier face with natural
+          blinks) or <b>AURA</b> (natural head motion, good with drawn and anime faces, but slow). Only one runs at a time.</dd>
+        <dt>Idle loop length</dt><dd>How long the silent loop is, in seconds.</dd>
+        <dt>Quality steps</dt><dd>Motion quality: fewer steps render faster; 50 is best.</dd>
+        <dt>Half frame rate</dt><dd>Renders every other frame when the graphics card is too slow for real time. <i>Automatic</i> decides for you.</dd>
+        <dt>Decoder</dt><dd><i>Automatic</i> uses the faster TensorRT decoder when it can.</dd>
+      </dl>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="voices">
+      <h2>Voice engines <span class="where">Settings › Voice engines</span></h2>
+      <figure>
+        <a class="zoom" href="screencaps/voice%20engines.png"><img src="screencaps/voice%20engines.png" alt="The Voice engines page"></a>
+      </figure>
+      <p><b>Local</b> engines run on this computer; <b>cloud</b> engines need internet and, apart from Microsoft
+        Edge, an account and key. Engines marked <i>ready</i> can be used right away.</p>
+      <ul>
+        <li><b>Kokoro</b>: small, fast, works offline; English voices.</li>
+        <li><b>OmniVoice</b>: clones a voice from a short recording, or designs one from a description, in the <a href="#voicelab">Voice lab</a>. For non-commercial use only.</li>
+        <li><b>Microsoft Edge</b>: free voices in many languages, no key needed.</li>
+        <li><b>Azure, OpenAI-compatible, ElevenLabs, Fish Audio, Cartesia, MiniMax</b>: click <b>Add your … key</b>,
+          paste the key, pick a voice and click <b>Save &amp; test</b>.</li>
+      </ul>
+      <dl class="fields">
+        <dt>Global speaking speed</dt><dd>The speed for every character that does not set its own.</dd>
+        <dt>Sentence grouping</dt><dd>How much text is voiced and animated in one piece. Larger means fewer seams but a slower start.</dd>
+      </dl>
+      <div class="tip"><b>Tip:</b> keys are stored only on this computer, and the page only ever shows them masked.
+        Choose a voice for a character under <a href="#characters">Characters</a>.</div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="voicelab">
+      <h2>Voice lab <span class="where">Settings › Voice lab</span></h2>
+      <figure>
+        <a class="zoom" href="screencaps/voice%20lab.png"><img src="screencaps/voice%20lab.png" alt="The Voice lab page"></a>
+      </figure>
+      <p>Make your own voices with OmniVoice, then choose them for a character (voice engine: OmniVoice).</p>
+      <dl class="fields">
+        <dt>Clone a voice</dt>
+        <dd>Give it a name, then choose a recording or click <b>Record from microphone</b>: 5 to 15 seconds of one
+          person speaking clearly, without music or noise. Optionally type what is said (left empty, it is
+          transcribed automatically). Click <b>Create clone</b>.</dd>
+        <dt>Design a voice</dt>
+        <dd>Describe it with comma-separated attributes (gender, age, pitch, accent, style), or click one of the
+          examples, then <b>Create design</b>.</dd>
+        <dt>Your voices</dt><dd>The voices you made. Choose one for a character under <a href="#characters">Characters</a>
+          (try it there with <b>Test voice</b>), or delete it here.</dd>
+      </dl>
+      <div class="note"><b>Note:</b> only clone voices you have permission to use. The OmniVoice model is licensed
+        for non-commercial use only.</div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="llm">
+      <h2>Language model <span class="where">Settings › Language model</span></h2>
+      <p class="lead">The brain: any OpenAI-compatible server, such as LM Studio or Ollama on this computer, or a cloud
+        service like OpenAI, OpenRouter or Groq.</p>
+      <figure>
+        <a class="zoom" href="screencaps/llm.png"><img src="screencaps/llm.png" alt="The Language model page"></a>
+      </figure>
+      <dl class="fields">
+        <dt>Default model</dt><dd>The model characters use unless they choose their own.</dd>
+        <dt>Remembered turns</dt><dd>How many earlier exchanges the model sees.</dd>
+        <dt>Tools</dt><dd>Web search, weather, web pages and memory. Turned off automatically for models that do not support tools.</dd>
+        <dt>Links</dt><dd>Lets the character open a web page for you when you ask. <i>Open the page I ask for even if the model will not</i> handles models that insist they cannot.</dd>
+        <dt>Shared pictures</dt><dd>The size screen captures, webcam frames and dropped pictures are scaled to, and for how many messages the model still sees them (each costs memory and time).</dd>
+      </dl>
+      <p>Below these, each model has its own card: name, server type, base URL, API key, model, creativity, maximum
+        reply length, thinking, and for Ollama the context size and how long it stays loaded.</p>
+      <div class="tip"><b>Tip:</b> for conversation, leave <b>Thinking</b> off. Thinking models can reason for a long
+        time before they say anything.</div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="stt">
+      <h2>Speech recognition <span class="where">Settings › Speech recognition</span></h2>
+      <figure class="narrow">
+        <a class="zoom" href="screencaps/speech%20recognition.png"><img src="screencaps/speech%20recognition.png" alt="The Speech recognition page"></a>
+      </figure>
+      <dl class="fields">
+        <dt>Engine</dt><dd>Whisper runs on this computer; a cloud service saves GPU memory.</dd>
+        <dt>Language</dt><dd>A code like <code>en</code>, <code>es</code> or <code>de</code>, or leave it empty to detect it automatically.</dd>
+        <dt>Model</dt><dd><i>large-v3-turbo</i> is the best balance. Other models download automatically the first time.</dd>
+        <dt>Run on</dt><dd>The graphics card (fast) or the processor (slower, but saves GPU memory).</dd>
+        <dt>Precision</dt><dd><i>int8_float16</i> uses less memory.</dd>
+      </dl>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="memory">
+      <h2>Memory <span class="where">Settings › Memory</span></h2>
+      <figure class="narrow">
+        <a class="zoom" href="screencaps/memory.png"><img src="screencaps/memory.png" alt="The Memory page"></a>
+      </figure>
+      <p>Each character remembers facts about you between conversations. It saves them itself when you share
+        something worth remembering; here you can see and manage them.</p>
+      <ul>
+        <li><b>Long-term memory</b> turns memories on or off for all characters; <b>Maximum notes per character</b> limits how many are kept.</li>
+        <li>Choose a <b>Character</b> to see its memories. <b>Add</b> writes one yourself, for example <i>The user's name is Sam</i>.</li>
+        <li><b>Double-click</b> a memory to edit it. The switch next to it keeps a memory without the character seeing it.</li>
+        <li><b>Forget all</b> deletes the character's memories; <b>Clear conversation</b> deletes its conversation history.</li>
+      </ul>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="appearance">
+      <h2>Appearance <span class="where">Settings › Appearance</span></h2>
+      <figure class="narrow">
+        <a class="zoom" href="screencaps/appearance.png"><img src="screencaps/appearance.png" alt="The Appearance page"></a>
+      </figure>
+      <p>Pick a <b>theme</b> for the talk page and the settings: Dark, Light, Midnight, Forest, Rose, Sand, or
+        <i>Match Windows</i> to follow Windows' light or dark mode. The <b>accent color</b> colours the buttons, your
+        messages and the microphone; <b>Use the theme's color</b> goes back to the theme's own. Changes apply at
+        once, on every device that opens vidcomp.</p>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="security">
+      <h2>Security <span class="where">Settings › Security</span></h2>
+      <figure class="narrow">
+        <a class="zoom" href="screencaps/security.png"><img src="screencaps/security.png" alt="The Security page"></a>
+      </figure>
+      <dl class="fields">
+        <dt>Username and password</dt><dd>The sign-in for the settings on other devices. Leave the password empty to keep the current one.</dd>
+        <dt>This computer</dt><dd><i>No sign-in needed on this computer</i>: the PC running vidcomp never asks.</dd>
+        <dt>Other devices</dt><dd><i>Talk page without signing in</i>: phones and other PCs can talk without the password (the settings still need it).</dd>
+        <dt>Listen on, Port</dt><dd><i>All networks</i> lets other devices connect; choose this computer only to keep vidcomp private. The port is 8900 by default.</dd>
+        <dt>Start-up</dt><dd>Whether the browser opens when vidcomp starts.</dd>
+      </dl>
+      <p class="muted">Network changes apply after restarting vidcomp.</p>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="trouble">
+      <h2>When something goes wrong</h2>
+      <table>
+        <tr><th>What you see</th><th>What to do</th></tr>
+        <tr><td>"Cannot reach the language model"</td><td>Start LM Studio's server or Ollama, or check the address under <a href="#llm">Language model</a>.</td></tr>
+        <tr><td>Replies are slow, or "the model used its whole reply budget for thinking"</td><td>Turn <b>Thinking</b> off for the model. Then check <a href="#status">Status</a>: if less than 100% of the model is on the graphics card, choose a smaller model or context, or click <b>Reload model</b>.</td></tr>
+        <tr><td>"The model cannot see pictures"</td><td>Choose a vision model, or send the message without the picture.</td></tr>
+        <tr><td>"Avatar renderer failed"</td><td>Update the NVIDIA driver. If it persists, set <b>Decoder</b> to <i>PyTorch</i> under <a href="#avatars">Avatars</a>.</td></tr>
+        <tr><td>The microphone does not work on a phone</td><td>Start vidcomp in https mode (see <a href="#devices">Phones and other devices</a>).</td></tr>
+        <tr><td>No sound when a character speaks up by itself</td><td>Click the page once: browsers block sound until you do.</td></tr>
+      </table>
+      <p>The logs are in <code>data\logs\</code>. The <a href="README.md">README</a> has more under <i>Troubleshooting</i>.</p>
+    </section>
+  </main>
+</div>
+
+<div id="lightbox" role="dialog" aria-label="Picture, full size"><img alt=""></div>
+<script>
+  // a picture full size on click (Esc or a click closes it); without JavaScript the link opens the picture
+  const box = document.getElementById("lightbox"), big = box.querySelector("img");
+  document.querySelectorAll("a.zoom").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault(); big.src = a.href; big.alt = a.querySelector("img").alt; box.classList.add("open");
+  }));
+  box.addEventListener("click", () => box.classList.remove("open"));
+  addEventListener("keydown", (e) => { if (e.key === "Escape") box.classList.remove("open"); });
+  // the section in view, highlighted in the menu
+  const links = [...document.querySelectorAll("nav a[href^='#']")];
+  const seen = new IntersectionObserver((entries) => {
+    for (const en of entries) if (en.isIntersecting) {
+      links.forEach((l) => l.classList.toggle("on", l.getAttribute("href") === "#" + en.target.id));
+    }
+  }, { rootMargin: "-20% 0px -70% 0px" });
+  document.querySelectorAll("main section[id]").forEach((s) => seen.observe(s));
+</script>
+</body>
+</html>

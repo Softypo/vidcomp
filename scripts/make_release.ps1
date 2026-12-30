@@ -12,7 +12,7 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
 $include = @(
     'install.bat', 'start.bat', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.gitignore',
-    'pyproject.toml', 'uv.lock', 'config.default.yaml',
+    'pyproject.toml', 'uv.lock', 'config.default.yaml', 'user_manual.html',
     'scripts\install.ps1', 'scripts\setup_tasks.py', 'scripts\make_release.ps1',
     'engines\ditto\pyproject.toml', 'engines\ditto\uv.lock', 'engines\ditto\ditto_server.py',
     'engines\ditto\accel.py', 'engines\ditto\compat.py',
@@ -22,7 +22,7 @@ $include = @(
     'engines\motion\prompts.safetensors', 'engines\motion\LTX-Video-Open-Weights-License-0.X.txt',
     'engines\motion\config\transformer\config.json', 'engines\motion\config\vae\config.json'
 )
-$globs = @('vidcomp\*.py', 'vidcomp\tts\*.py', 'web\*.html', 'web\*.js', 'web\*.css', 'web\*.svg')
+$globs = @('screencaps\*.png', 'vidcomp\*.py', 'vidcomp\tts\*.py', 'web\*.html', 'web\*.js', 'web\*.css', 'web\*.svg')
 
 $files = New-Object System.Collections.Generic.List[string]
 foreach ($f in $include) {

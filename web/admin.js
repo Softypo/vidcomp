@@ -2,6 +2,8 @@
 "use strict";
 
 const main = document.getElementById("main");
+// a page's contents: nulls and falses (an optional part left out) are skipped, as h() does for its children
+const setMain = (...kids) => main.replaceChildren(...kids.flat(Infinity).filter((c) => c != null && c !== false));
 let S = null;              // settings (secrets masked)
 let ENGINES = [];          // TTS engine descriptors
 let timer = null;
@@ -299,7 +301,7 @@ const TABS = {
     if (S.gpu.save_memory === true) S.gpu.save_memory = "on";
     if (S.gpu.save_memory === false) S.gpu.save_memory = "off";
     const saverNote = h("span", { class: "muted small" });
-    main.replaceChildren(h("h1", {}, "Status"), h("p", { class: "lead" }, "What is running, and its health."),
+    setMain(h("h1", {}, "Status"), h("p", { class: "lead" }, "What is running, and its health."),
       h("div", { class: "card" },
         h("h3", {}, "GPU memory saver"),
         h("p", { class: "muted small", style: "margin:2px 0 10px" },
@@ -449,7 +451,7 @@ const TABS = {
     const [chars, avatars] = await Promise.all([api("/api/characters"), api("/api/avatars")]);
     const presets = (S.llm.presets || []).map((p) => p.name);
     const list = h("div");
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Characters"),
       h("p", { class: "lead" }, "A character combines a face, a voice, a personality and a language model. The talk page opens with a menu of them, in this order (change it with the arrows). Private characters are only listed on this computer and after signing in."),
       list,
@@ -493,7 +495,7 @@ const TABS = {
       const maxRow = field("Times in a row", select(c, "proactive_max", [[1, "Once, then wait for you"], [2, "Twice (default)"], [3, "3 times"], [5, "5 times"], [99, "Keep going"]], (v) => { c.proactive_max = Number(v); }),
         "How often it speaks up again while you stay silent. Anything you say, type or click starts over.");
       maxRow.classList.toggle("hidden", !(c.proactive_seconds > 0));
-      main.replaceChildren(
+      setMain(
         h("h1", {}, c.id ? `Edit ${c.name}` : "New character"),
         h("div", { class: "card" },
           h("div", { class: "form" },
@@ -570,7 +572,7 @@ const TABS = {
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp",
       onchange: () => { preview = null; up.face_area = null; areaLabel(); } });
     const upField = (label, control, help) => field(label, control, help);
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Avatars"),
       h("p", { class: "lead" }, "Any portrait photo or drawing with a clearly visible face, looking roughly at the camera. Each avatar gets a short idle loop rendered once."),
       h("div", { class: "card" }, h("h3", {}, "Add an avatar"),
@@ -753,7 +755,7 @@ const TABS = {
     ENGINES = await api("/api/tts/engines");
     const g = S.tts;
     const list = h("div", { class: "engine-list" });
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Voice engines"),
       h("p", { class: "lead" }, "Local engines run on this computer; cloud engines need an account and internet. Each character picks its engine and voice."),
       h("div", { class: "card" }, h("div", { class: "form" },
@@ -822,7 +824,7 @@ const TABS = {
     };
     const presets = ["female, young adult, low pitch, british accent", "male, middle-aged, deep voice, american accent", "female, elderly, warm, soft", "male, young adult, high pitch, energetic", "female, whisper"];
 
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Voice lab"),
       h("p", { class: "lead" }, "Create your own voices with OmniVoice, then pick them for a character (voice engine: OmniVoice). The OmniVoice model is licensed for non-commercial use only."),
       st.omnivoice.installed ? null : h("div", { class: "card", style: "border-color:#5c4712" }, "OmniVoice is not installed yet. ", h("a", { href: "#status" }, "Install it from the Status page"), " (about 6 GB). You can still create profiles now."),
@@ -865,7 +867,7 @@ const TABS = {
     const L = S.llm;
     const V = S.vision = S.vision || { max_side: 1280, history_turns: 2 };
     const list = h("div");
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Language model"),
       h("p", { class: "lead" }, "Any OpenAI-compatible server: LM Studio or Ollama on this computer, or a cloud service (OpenAI, OpenRouter, Groq...)."),
       h("div", { class: "card" }, h("div", { class: "form" },
@@ -933,7 +935,7 @@ const TABS = {
           field("Model", select(T.whisper, "model", [["large-v3-turbo", "large-v3-turbo (best balance)"], ["large-v3", "large-v3 (most accurate)"], ["distil-large-v3", "distil-large-v3 (English, fast)"], ["medium", "medium"], ["small", "small (fast, less accurate)"], ["base", "base"], ["tiny", "tiny"]]), "Other models download automatically the first time."),
           field("Run on", select(T.whisper, "device", [["cuda", "Graphics card"], ["cpu", "Processor (slower)"]])),
           field("Precision", select(T.whisper, "compute_type", [["int8_float16", "int8_float16 (less memory)"], ["float16", "float16"], ["int8", "int8 (CPU)"]]))));
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Speech recognition"),
       h("p", { class: "lead" }, "Turns what you say into text. Whisper runs on this computer; a cloud service saves GPU memory."),
       h("div", { class: "card" },
@@ -993,7 +995,7 @@ const TABS = {
           h("button", { class: "danger", onclick: async () => { if (confirm("Forget everything for this character?")) { await api(`/api/memory/${sel.c}/clear`, { method: "POST" }); draw(); } } }, "Forget all"),
           h("button", { class: "danger", onclick: async () => { if (confirm("Delete the conversation history for this character?")) { const fd = new FormData(); fd.append("character", sel.c); await api("/api/history/clear", { method: "POST", body: fd }); toast("History cleared"); } } }, "Clear conversation")));
     };
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Memory"),
       h("p", { class: "lead" }, "Facts each character keeps between conversations. The character saves them itself when you share something worth remembering. " +
         "Switch a memory off to keep it without the character seeing it; double-click one to edit it."),
@@ -1032,7 +1034,7 @@ const TABS = {
       oninput: (e) => { U.accent = e.target.value; window.vcTheme.apply(U); },
       onchange: () => save("Accent color saved") });
     const swatches = ["#5b7dff", "#8b5cf6", "#d9497f", "#e5484d", "#f08c00", "#2a9d66", "#0ea5a4", "#3b82f6"];
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Appearance"),
       h("p", { class: "lead" }, "Colors of the talk page and these settings, on every device that opens vidcomp."),
       h("div", { class: "card" }, h("h3", {}, "Theme"), h("p", { class: "muted small", style: "margin:2px 0 12px" }, "Changes apply right away."), cards),
@@ -1049,7 +1051,7 @@ const TABS = {
   async security() {
     const A = S.auth, V = S.server;
     const pw = { p: "" };
-    main.replaceChildren(
+    setMain(
       h("h1", {}, "Security"),
       h("p", { class: "lead" }, "Other devices on your network (phone, tablet, laptop) can open vidcomp. The settings always ask them to sign in; the talk page too, unless you allow it below. This computer never needs to sign in unless you turn that off."),
       h("div", { class: "card" }, h("div", { class: "form" },
@@ -1080,7 +1082,7 @@ async function route() {
     if (!ENGINES.length) ENGINES = await api("/api/tts/engines");
     await (TABS[tab] || TABS.status)();
   } catch (e) {
-    main.replaceChildren(h("h1", {}, "Error"), h("p", {}, e.message));
+    setMain(h("h1", {}, "Error"), h("p", {}, e.message));
   }
 }
 
