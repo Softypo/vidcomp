@@ -1,10 +1,18 @@
-# Simple workflow for deploying static content to GitHub Pages
-name: Deploy static content to Pages
+# Publishes the user manual (docs/) as a static website on GitHub Pages:
+#   https://softypo.github.io/vidcomp/
+# docs/user_manual.html becomes the site's home page (index.html); its pictures are in docs/screencaps/.
+# Only docs/ is published, never the rest of the repository.
+#
+# One-time setup on GitHub: Settings > Pages > Build and deployment > Source: "GitHub Actions".
+name: Deploy the user manual to Pages
 
 on:
-  # Runs on pushes targeting the default branch
+  # When the manual, its pictures or this workflow change on the default branch
   push:
     branches: ["main"]
+    paths:
+      - "docs/**"
+      - ".github/workflows/static.yml"
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -31,13 +39,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+
+      - name: Build the site
+        run: |
+          mkdir -p _site
+          cp -r docs/. _site/
+          # the manual is the home page; user_manual.html keeps working too
+          cp docs/user_manual.html _site/index.html
+          # fail here, not on the live site, if a picture the manual shows is missing
+          missing=0
+          for f in $(grep -o 'src="screencaps/[^"]*"' docs/user_manual.html | sed 's/^src="//; s/"$//' | sort -u); do
+            p="_site/$(printf '%b' "${f//%/\\x}")"
+            if [ ! -f "$p" ]; then echo "::error::missing picture: $p"; missing=1; fi
+          done
+          [ "$missing" = 0 ]
+          ls -la _site _site/screencaps
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload entire repository
-          path: '.'
+          path: "_site"
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
